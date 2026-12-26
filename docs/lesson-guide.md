@@ -91,7 +91,7 @@ A lesson's `compose.yml` takes every service from base with `extends` and adds o
 | other PostgreSQL settings | repeat the whole `command` of `db` with your additions |
 | own k6 scenario | on `k6`: `volumes: [./load:/lesson:ro]` and `command: ['run', '--quiet', '/lesson/name.js']` |
 | Redis, load balancer, broken network | [base/blocks](../base/blocks/README.md) |
-| another process on the API image | a service that extends `api` with its own `command`, `healthcheck` and `build: ./api` |
+| another process on the API code | a service that extends `api` with its own `command`, `healthcheck` and `build: ./api`. Do not set `image`: compose gives every service its own image name, and services that share one get recreated by an unchanged `up` |
 | a real service in tests | add it to `compose.test.yml` and to `depends_on` of `api-test` |
 | own web app | copy `base/web` (tracked files only) to `web/`, set `build: ./web` on `web`, add `web-lint` to `compose.test.yml` like `api-lint` |
 

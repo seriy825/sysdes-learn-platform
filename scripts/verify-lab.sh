@@ -26,7 +26,9 @@ applied=no
 cleanup() {
   [ "$applied" = no ] || git -C "$root" apply --reverse "$patch" || true
   docker compose --profile '*' down --volumes --remove-orphans >/dev/null 2>&1 || true
-  docker image rm -f "$COMPOSE_PROJECT_NAME-api" "$COMPOSE_PROJECT_NAME-web" >/dev/null 2>&1 || true
+  # By label, because the solution may have added services that compose no longer knows.
+  docker image ls --quiet --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" | sort -u |
+    xargs -r docker image rm -f >/dev/null 2>&1 || true
 }
 
 [ -s "$root/$patch" ] || die "There is no solution: $patch. Create it with make solution-patch."

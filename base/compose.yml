@@ -7,8 +7,9 @@ x-logging: &logging
     max-size: 10m
     max-file: '3'
 
-x-api-image: &api-image
-  image: ${COMPOSE_PROJECT_NAME}-api
+x-api-build: &api-build
+  # No `image:` on purpose: compose then names each image after its service. Compose labels an image
+  # with the service name, so services that share a tag overwrite it and get recreated without a change.
   build: ./api
   # A leftover image may hold migrations that were reverted and deleted since, so never reuse it.
   pull_policy: build
@@ -61,7 +62,7 @@ services:
     logging: *logging
 
   migrate:
-    <<: *api-image
+    <<: *api-build
     command: ['node', 'node_modules/typeorm/cli.js', 'migration:run', '-d', 'dist/database/data-source.js']
     environment:
       <<: *db-env
@@ -71,7 +72,7 @@ services:
     restart: 'no'
 
   api:
-    <<: *api-image
+    <<: *api-build
     environment:
       <<: *db-env
       PORT: 3000
@@ -96,7 +97,6 @@ services:
     restart: unless-stopped
 
   web:
-    image: ${COMPOSE_PROJECT_NAME}-web
     build: ./web
     pull_policy: build
     init: true
@@ -118,10 +118,10 @@ services:
     restart: unless-stopped
     logging: *logging
 
-  # One-off commands on the API image: plans, reverts and checks. This service and k6 have no
+  # One-off commands on the API code: plans, reverts and checks. This service and k6 have no
   # depends_on: starting them must never run migrate as a dependency.
   tools:
-    <<: *api-image
+    <<: *api-build
     profiles: [tools]
     environment:
       <<: *db-env
