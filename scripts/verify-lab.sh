@@ -38,7 +38,7 @@ $uncommitted"
 git -C "$root" apply --check "$patch" || die 'solution.patch does not fit the start of the lesson, it is out of date.'
 
 others=$(docker ps --filter label=com.docker.compose.service=api --format '{{.Label "com.docker.compose.project"}}' | sort -u | xargs)
-[ -z "$others" ] || echo "Warning: also running: $others. Other stacks take CPU time and distort the measurements."
+[ -z "$others" ] || echo "Warning: also running: $others. Every running stack, even the one of this lesson, takes CPU time and distorts the measurements."
 
 ensure_env
 # The checksum of the folder lets two clones verify the same lesson at once.
