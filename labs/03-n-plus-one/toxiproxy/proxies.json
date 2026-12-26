@@ -1,0 +1,8 @@
+[
+  {
+    "name": "db",
+    "listen": "0.0.0.0:5432",
+    "upstream": "db:5432",
+    "toxics": [{ "type": "latency", "attributes": { "latency": 2 } }]
+  }
+]

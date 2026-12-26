@@ -1,0 +1,12 @@
+# Lint and tests. Always give a project name with -p, see the root README.
+services:
+  db:
+    extends: { file: ../../base/compose.test.yml, service: db }
+
+  api-test:
+    extends: { file: ../../base/compose.test.yml, service: api-test }
+    build: { context: ./api }
+
+  api-lint:
+    extends: { file: ../../base/compose.test.yml, service: api-lint }
+    build: { context: ./api }

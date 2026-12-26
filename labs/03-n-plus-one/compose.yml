@@ -1,0 +1,52 @@
+name: sysdes-03
+
+# Every service comes from base. Add under a service only what this lesson changes.
+services:
+  db:
+    extends: { file: ../../base/compose.yml, service: db }
+    environment:
+      SEED_PROFILE: small
+
+  migrate:
+    extends: { file: ../../base/compose.yml, service: migrate }
+    build: ./api
+
+  api:
+    extends: { file: ../../base/compose.yml, service: api }
+    build: ./api
+    environment:
+      DB_HOST: toxiproxy
+    depends_on:
+      toxiproxy-config: { condition: service_completed_successfully }
+
+  # The network between the API and the database.
+  toxiproxy:
+    extends: { file: ../../base/blocks/toxiproxy/compose.yml, service: toxiproxy }
+    # The load needs almost half a core here. The limit of the block, 0.5, would leave no reserve.
+    cpus: 1
+
+  toxiproxy-config:
+    extends: { file: ../../base/blocks/toxiproxy/compose.yml, service: toxiproxy-config }
+    volumes:
+      - ./toxiproxy:/config:ro
+
+  tools:
+    extends: { file: ../../base/compose.yml, service: tools }
+    build: ./api
+
+  web:
+    extends: { file: ../../base/compose.yml, service: web }
+
+  k6:
+    extends: { file: ../../base/compose.yml, service: k6 }
+
+  prometheus:
+    extends: { file: ../../base/compose.yml, service: prometheus }
+
+  grafana:
+    extends: { file: ../../base/compose.yml, service: grafana }
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:
