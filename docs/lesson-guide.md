@@ -11,7 +11,7 @@ The course is one small shop app and 26 lessons. Every lesson reproduces ONE sys
 ## Roles
 - **Lesson lead** writes the lesson's requirements from [topics.md](topics.md) and this guide, reviews code and texts, and decides. The lead does not write or fix lesson code or texts.
 - **Platform builder (platformer)** builds the lesson and makes every fix in it, including small ones, whoever found the problem. A fix that belongs in the base goes to the platform lead.
-- **Tester** is independent of the platformer. Checks the lesson against the lead's requirements by running everything, and checks whether the requirements themselves are complete. Reports, never fixes.
+- **Tester** is independent of the platformer. Checks the lesson against the lead's requirements by running everything, and checks whether the requirements themselves are complete. Reports, never fixes. Works through the [testing checklist](testing-checklist.md).
 - **Platform lead** owns `base/`, `scripts/`, the root files and `docs/`, and merges the pull requests. Changes there follow the same flow, except the status column in the root README: it needs no tester.
 
 Flow: the lead writes the requirements, the platformer builds, the lead reviews, the tester checks. Findings go back to the platformer, and the tester checks the fixes again.
