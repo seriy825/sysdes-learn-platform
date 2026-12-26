@@ -1,0 +1,44 @@
+name: sysdes-04
+
+# Every service comes from base. Add under a service only what this lesson changes.
+services:
+  db:
+    extends: { file: ../../base/compose.yml, service: db }
+    environment:
+      SEED_PROFILE: small
+      LESSON_SEED: /lesson/seed.sql
+    volumes:
+      - ./db:/lesson:ro
+
+  migrate:
+    extends: { file: ../../base/compose.yml, service: migrate }
+    build: ./api
+
+  api:
+    extends: { file: ../../base/compose.yml, service: api }
+    build: ./api
+
+  tools:
+    extends: { file: ../../base/compose.yml, service: tools }
+    build: ./api
+
+  web:
+    extends: { file: ../../base/compose.yml, service: web }
+    build: ./web
+
+  k6:
+    extends: { file: ../../base/compose.yml, service: k6 }
+    command: ['run', '--quiet', '/lesson/catalog.js']
+    volumes:
+      - ./load:/lesson:ro
+
+  prometheus:
+    extends: { file: ../../base/compose.yml, service: prometheus }
+
+  grafana:
+    extends: { file: ../../base/compose.yml, service: grafana }
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:
