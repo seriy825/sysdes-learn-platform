@@ -3,9 +3,19 @@
 The course is one small shop app and 26 lessons. Every lesson reproduces ONE system design problem from [topics.md](topics.md). A developer runs it, sees the problem, finds the cause, fixes it, and proves the fix.
 
 ## Boundaries
-- Work only in `labs/NN-slug/`. Never edit `base/`, `scripts/`, the root files, `docs/` or another lesson. If the base needs a change, ask the platform lead and describe the need.
+- Lesson work stays in `labs/NN-slug/`. It never edits `base/`, `scripts/`, the root files, `docs/` or another lesson. If the base needs a change, ask the platform lead and describe the need.
 - Start with `make new-lab LAB=NN SLUG=slug`. It copies the healthy base; your lesson then plants its one problem. If the lesson builds on another one, see the end of this guide.
-- Branch `lab/NN-slug`, one pull request per lesson, merged after the lesson's tester accepts it and `make verify-lab LAB=NN` passes.
+- Branch `lab/NN-slug`, one pull request per lesson. `make verify-lab LAB=NN` must pass before the merge.
+
+## Roles
+- **Lesson lead** writes the lesson's requirements from [topics.md](topics.md) and this guide, reviews code and texts, and decides. The lead does not write or fix lesson code or texts.
+- **Platform builder (platformer)** builds the lesson and makes every fix, including small ones, whoever found the problem.
+- **Tester** is independent of the platformer. Checks the lesson against the lead's requirements by running everything, and checks whether the requirements themselves are complete. Reports, never fixes.
+- **Platform lead** owns `base/`, `scripts/`, the root files, `docs/` and the status column in the root README. Changes there follow the same flow.
+
+Flow: the lead writes the requirements, the platformer builds, the lead reviews, the tester checks. Findings go back to the platformer, and the tester checks the fixes again.
+
+Merge only after the tester has accepted the exact commit that is merged. Any later change, except a rebase without conflicts, needs the tester again.
 
 ## Workflow
 
