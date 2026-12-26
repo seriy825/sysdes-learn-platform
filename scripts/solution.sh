@@ -4,24 +4,30 @@
 
 in_root() { git -C "$root" "$@"; }
 
-# TypeORM knows a migration by its class name, which ends with a timestamp. Newest first.
+# The names that TypeORM records for the migrations of the patch. The classes are asked, because
+# the name comes from the class or from its `name` property, not from the file.
 added_migrations() {
-  awk '/^--- /{ added = ($2 == "/dev/null") }
-       /^\+\+\+ /{ migration = added && $2 ~ /\/api\/src\/migrations\// }
-       migration && match($0, /^\+export (default )?class [A-Za-z0-9_]+/) {
-         name = substr($0, 1, RLENGTH); sub(/.* /, "", name)
-         print substr(name, length(name) - 12), name
-       }' "$root/$patch" | sort -r | cut -d ' ' -f 2
+  local files
+  files=$(in_root apply --summary "$patch" |
+    sed -n 's|^ create mode [0-9]* .*/api/src/migrations/\([^/]*\)\.ts$|\1.js|p')
+  [ -n "$files" ] || return 0
+  docker compose --progress quiet run --rm -T -e FILES="$files" tools node --input-type=module -e '
+    for (const file of process.env.FILES.split("\n")) {
+      const exported = await import(`${process.cwd()}/dist/migrations/${file}`);
+      for (const Migration of new Set(Object.values(exported))) {
+        if (typeof Migration === "function") console.log(new Migration().name ?? Migration.name);
+      }
+    }'
 }
 
-[ "$1" = save ] || [ -s "$root/$patch" ] || die "Готового решения пока нет: $patch."
+[ "$1" = save ] || [ -s "$root/$patch" ] || die "There is no solution yet: $patch."
 
 case "$1" in
   apply)
     if ! in_root apply --check "$patch" 2>/dev/null; then
-      in_root apply --reverse --check "$patch" 2>/dev/null && die 'Готовое решение уже применено.'
+      ! solution_applied "$patch" || die 'The solution is already applied.'
       in_root apply --check "$patch" || true
-      die 'Готовое решение не накладывается на ваши файлы. Уберите свои правки (make start сохранит их в git stash) и повторите.'
+      die 'The solution does not fit your files. Remove your changes (make start keeps them in git stash) and try again.'
     fi
     in_root apply "$patch"
     in_root apply --stat "$patch"
@@ -29,12 +35,12 @@ case "$1" in
     ;;
 
   revert)
-    in_root apply --reverse --check "$patch" 2>/dev/null ||
-      die 'Готовое решение не применено, или его файлы потом изменились.'
+    solution_applied "$patch" || die 'The solution is not applied, or its files were changed after that.'
     require_running db
-    applied=$(docker compose exec -T db psql -tAc 'SELECT name FROM migrations')
-    for name in $(added_migrations); do
-      grep -qx "$name" <<<"$applied" || continue
+    added=$(added_migrations)
+    applied=$(docker compose exec -T db psql -tAc 'SELECT name FROM migrations ORDER BY id DESC')
+    for name in $applied; do
+      grep -qxF "$name" <<<"$added" || continue
       docker compose --progress quiet run --rm -T tools node dist/cli/migrate-down.js "$name"
     done
     in_root apply --reverse "$patch"
@@ -49,15 +55,14 @@ case "$1" in
     cp "$(in_root rev-parse --path-format=absolute --git-path index)" "$tmp/index"
     export GIT_INDEX_FILE=$tmp/index
     in_root ls-files --error-unmatch "$lab_dir/compose.yml" >/dev/null 2>&1 ||
-      die 'Сначала закоммитьте начало урока: патч строится от последнего коммита.'
+      die 'Commit the start of the lesson first: the patch is built against the last commit.'
     in_root add --all "$lab_dir"
-    in_root -c core.quotePath=false diff --cached --binary --no-color --no-ext-diff \
-      --src-prefix=a/ --dst-prefix=b/ HEAD -- \
+    in_root diff --cached --binary --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/ HEAD -- \
       "$lab_dir" ":(exclude)$lab_dir/solution" ":(exclude)$lab_dir/README.md" >"$tmp/patch"
-    [ -s "$tmp/patch" ] || die 'Незакоммиченных правок нет, сохранять нечего.'
+    [ -s "$tmp/patch" ] || die 'There are no uncommitted changes to save.'
     mkdir -p solution
     cp "$tmp/patch" solution/solution.patch
     in_root apply --stat "$patch"
-    echo "Сохранено в $patch. Вернуть начало урока: make solution-revert"
+    echo "Saved to $patch. To restore the start of the lesson: make solution-revert"
     ;;
 esac

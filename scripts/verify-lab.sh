@@ -19,7 +19,7 @@ schema_state() {
 expect_check() {
   local status=0
   "$root/scripts/check.sh" || status=$?
-  [ "$status" -eq "$1" ] || die "ПРОВЕРКА УРОКА НЕ ПРОЙДЕНА: make check вернул $status, ожидался $1."
+  [ "$status" -eq "$1" ] || die "LESSON NOT VERIFIED: make check returned $status, expected $1."
 }
 
 applied=no
@@ -29,16 +29,16 @@ cleanup() {
   docker image rm -f "$COMPOSE_PROJECT_NAME-api" "$COMPOSE_PROJECT_NAME-web" >/dev/null 2>&1 || true
 }
 
-[ -s "$root/$patch" ] || die "Нет готового решения: $patch. Создайте его: make solution-patch."
-git -C "$root" apply --check "$patch" ||
-  die 'solution.patch не накладывается: он устарел или уже применён (make solution-revert).'
-
-uncommitted=$(git status --porcelain -- . ':(exclude)solution' ':(exclude)README.md')
-[ -z "$uncommitted" ] || die "Начало урока отличается от последнего коммита. Закоммитьте или уберите:
+[ -s "$root/$patch" ] || die "There is no solution: $patch. Create it with make solution-patch."
+! solution_applied "$patch" || die 'The solution is applied. Restore the start of the lesson first: make solution-revert'
+uncommitted=$(git status --porcelain -- . ':(top)base' ':(exclude)solution' ':(exclude)README.md')
+[ -z "$uncommitted" ] || die "verify-lab tests the last commit of the lesson and of base/. Commit or remove these changes:
 $uncommitted"
+[ ! -e compose.override.yml ] || die "$lab_dir/compose.override.yml changes what is verified. Remove or rename it."
+git -C "$root" apply --check "$patch" || die 'solution.patch does not fit the start of the lesson, it is out of date.'
 
 others=$(docker ps --filter label=com.docker.compose.service=api --format '{{.Label "com.docker.compose.project"}}' | sort -u | xargs)
-[ -z "$others" ] || echo "Внимание: запущены $others. Они отнимают CPU и искажают замеры."
+[ -z "$others" ] || echo "Warning: also running: $others. Other stacks take CPU time and distort the measurements."
 
 ensure_env
 # The checksum of the folder lets two clones verify the same lesson at once.
@@ -48,24 +48,24 @@ export COMPOSE_PROJECT_NAME WEB_PORT=0 DB_PORT=0 PROMETHEUS_PORT=0 GRAFANA_PORT=
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-step "Начало урока на чистых томах, проект $COMPOSE_PROJECT_NAME"
+step "Start of the lesson on fresh volumes, project $COMPOSE_PROJECT_NAME"
 files_before=$(files_state)
 SEEDS_NEXT=1 "$root/scripts/up.sh"
 docker compose exec -T db psql ${1:+-v profile="$1"} -f /sql/seed.sql
 schema_before=$(schema_state)
 
-step 'Проверка в начале урока: должна не пройти'
+step 'Check at the start: must fail'
 expect_check 1
 
-step 'Готовое решение: проверка должна пройти'
+step 'Solution: the check must pass'
 applied=yes
 "$root/scripts/solution.sh" apply
 expect_check 0
 
-step 'Откат решения'
+step 'Revert of the solution'
 "$root/scripts/solution.sh" revert
 applied=no
-diff <(echo "$files_before") <(files_state) || die 'ПРОВЕРКА УРОКА НЕ ПРОЙДЕНА: после отката файлы отличаются.'
-diff <(echo "$schema_before") <(schema_state) || die 'ПРОВЕРКА УРОКА НЕ ПРОЙДЕНА: после отката схема базы отличается.'
+diff <(echo "$files_before") <(files_state) || die 'LESSON NOT VERIFIED: the files differ after the revert.'
+diff <(echo "$schema_before") <(schema_state) || die 'LESSON NOT VERIFIED: the database schema differs after the revert.'
 
-step "Урок $LAB в порядке: в начале проверка не проходит, с решением проходит, откат возвращает файлы и схему."
+step "Lesson $LAB is verified: the check fails at the start and passes with the solution, the revert restores files and schema."
