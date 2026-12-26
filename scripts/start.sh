@@ -5,11 +5,11 @@
 changes=$(git status --porcelain -- .)
 if [ -n "$changes" ]; then
   git ls-files --error-unmatch compose.yml >/dev/null 2>&1 ||
-    die 'Урок ещё не закоммичен, возвращаться некуда.'
-  echo "В папке урока есть незакоммиченные изменения:"
+    die 'The lesson is not committed yet, so there is no start to return to.'
+  echo "The lesson folder has uncommitted changes:"
   echo "$changes"
   git stash push --quiet --include-untracked -m "make start: $lab_dir" -- .
-  echo 'Они убраны в git stash. Вернуть их: git stash pop'
+  echo 'They are now in git stash. To get them back: git stash pop'
 fi
 
 ensure_env
@@ -21,5 +21,5 @@ docker volume ls --filter "label=com.docker.compose.project=$(project_name)" \
   xargs -r docker volume rm >/dev/null
 SEEDS_NEXT=1 "$root/scripts/up.sh"
 docker compose exec -T db psql ${1:+-v profile="$1"} -f /sql/seed.sql
-echo 'Применены миграции из последнего коммита:'
+echo 'Applied the migrations of the last commit:'
 docker compose exec -T db psql -tAc "SELECT '  ' || name FROM migrations ORDER BY id"

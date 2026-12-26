@@ -7,6 +7,6 @@ require_running api
 fingerprint='find dist -name "*.js" ! -path "dist/migrations/*" ! -path "dist/check/*" | sort | xargs cat | sha1sum'
 running=$(docker compose exec -T api sh -c "$fingerprint")
 current=$(docker compose --progress quiet run --rm -T tools sh -c "$fingerprint")
-[ "$running" = "$current" ] || die 'Код в api/ новее запущенного приложения. Выполните make up и повторите.' 2
+[ "$running" = "$current" ] || die 'The code in api/ is newer than the running app. Run make up and try again.' 2
 
 docker compose --progress quiet run --rm -T tools node dist/cli/check.js
