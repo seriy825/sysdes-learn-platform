@@ -94,4 +94,4 @@ The lesson file `toxiproxy/proxies.json`:
 ]
 ```
 
-To apply a changed file without a restart: `docker compose run --rm toxiproxy-config`. After a restart of the `toxiproxy` container itself the settings are lost; the same command or `make up` restores them. The kinds of toxics are listed in the [documentation](https://github.com/Shopify/toxiproxy#toxics).
+To apply a changed file without a restart: `docker compose run --rm toxiproxy-config`. `make up` applies it too. Only what differs from the file is changed: new toxics also act on open connections, and a proxy loses its connections only if it is removed or its `listen`, `upstream` or `enabled` changes, or if the toxic itself closes them, as `timeout` does when it is removed. After a restart of the `toxiproxy` container itself the settings are lost; the same command or `make up` restores them. The kinds of toxics are listed in the [documentation](https://github.com/Shopify/toxiproxy#toxics).
