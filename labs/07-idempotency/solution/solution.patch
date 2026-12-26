@@ -1,0 +1,402 @@
+diff --git a/labs/07-idempotency/api/src/migrations/1769904000000-CreateIdempotencyKeys.ts b/labs/07-idempotency/api/src/migrations/1769904000000-CreateIdempotencyKeys.ts
+new file mode 100644
+index 0000000..2b00f52
+--- /dev/null
++++ b/labs/07-idempotency/api/src/migrations/1769904000000-CreateIdempotencyKeys.ts
+@@ -0,0 +1,24 @@
++import { MigrationInterface, QueryRunner } from 'typeorm';
++
++export class CreateIdempotencyKeys1769904000000 implements MigrationInterface {
++  async up(queryRunner: QueryRunner): Promise<void> {
++    // json, not jsonb: it keeps the text, so a repeat gets the same bytes as the first request.
++    await queryRunner.query(`
++      CREATE TABLE idempotency_keys (
++        user_id bigint NOT NULL REFERENCES users (id),
++        key text NOT NULL,
++        fingerprint text NOT NULL,
++        response json,
++        created_at timestamptz NOT NULL DEFAULT now(),
++        PRIMARY KEY (user_id, key)
++      )
++    `);
++    await queryRunner.query(`
++      CREATE INDEX idempotency_keys_created_at_idx ON idempotency_keys (created_at)
++    `);
++  }
++
++  async down(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(`DROP TABLE idempotency_keys`);
++  }
++}
+diff --git a/labs/07-idempotency/api/src/orders/idempotency-key-cleanup.ts b/labs/07-idempotency/api/src/orders/idempotency-key-cleanup.ts
+new file mode 100644
+index 0000000..8393b0d
+--- /dev/null
++++ b/labs/07-idempotency/api/src/orders/idempotency-key-cleanup.ts
+@@ -0,0 +1,42 @@
++import {
++  Injectable,
++  Logger,
++  type OnApplicationBootstrap,
++  type OnModuleDestroy,
++} from '@nestjs/common';
++import { InjectDataSource } from '@nestjs/typeorm';
++import { DataSource } from 'typeorm';
++
++const INTERVAL_MS = 60 * 60 * 1000;
++
++/** Removes keys older than 24 hours. Several copies may do it at once: a row is deleted only once. */
++@Injectable()
++export class IdempotencyKeyCleanup implements OnApplicationBootstrap, OnModuleDestroy {
++  private readonly logger = new Logger(IdempotencyKeyCleanup.name);
++  private timer: NodeJS.Timeout;
++  private running: Promise<void>;
++
++  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
++
++  onApplicationBootstrap(): void {
++    const run = () => {
++      this.running = this.removeExpired().catch((error: unknown) => {
++        this.logger.error(error);
++      });
++    };
++    run();
++    this.timer = setInterval(run, INTERVAL_MS);
++  }
++
++  /** Runs before the database connection is closed. */
++  async onModuleDestroy(): Promise<void> {
++    clearInterval(this.timer);
++    await this.running;
++  }
++
++  async removeExpired(): Promise<void> {
++    await this.dataSource.query(
++      `DELETE FROM idempotency_keys WHERE created_at < now() - interval '24 hours'`,
++    );
++  }
++}
+diff --git a/labs/07-idempotency/api/src/orders/idempotency-key.ts b/labs/07-idempotency/api/src/orders/idempotency-key.ts
+new file mode 100644
+index 0000000..c53659b
+--- /dev/null
++++ b/labs/07-idempotency/api/src/orders/idempotency-key.ts
+@@ -0,0 +1,69 @@
++import {
++  BadRequestException,
++  createParamDecorator,
++  type ExecutionContext,
++  UnprocessableEntityException,
++} from '@nestjs/common';
++import type { Request } from 'express';
++import type { EntityManager } from 'typeorm';
++
++const MAX_LENGTH = 255;
++
++/** The Idempotency-Key header, or undefined for clients that do not send it. */
++export const IdempotencyKey = createParamDecorator((_data: unknown, context: ExecutionContext) => {
++  const key = context.switchToHttp().getRequest<Request>().get('idempotency-key');
++  if (key !== undefined && (key === '' || key.length > MAX_LENGTH)) {
++    throw new BadRequestException(`Idempotency-Key must have 1 to ${MAX_LENGTH} characters`);
++  }
++  return key;
++});
++
++/**
++ * Takes the key for this transaction and returns null, or returns the saved answer if an earlier
++ * request had the same key. Call it before anything else in the transaction that does the work,
++ * and `saveAnswer` at its end: the key, the work and the answer are then committed together.
++ */
++export async function claimKey<T>(
++  manager: EntityManager,
++  request: { userId: number; key: string; fingerprint: string },
++): Promise<T | null> {
++  const { userId, key, fingerprint } = request;
++  // If an unfinished transaction holds the same key, this statement waits until that one ends.
++  const claimed = await manager.query<unknown[]>(
++    `INSERT INTO idempotency_keys (user_id, key, fingerprint) VALUES ($1, $2, $3)
++     ON CONFLICT DO NOTHING
++     RETURNING key`,
++    [userId, key, fingerprint],
++  );
++  if (claimed.length > 0) return null;
++
++  // At READ COMMITTED a new statement sees what the other transaction has just committed.
++  const [saved] = await manager.query<{ fingerprint: string; response: T }[]>(
++    'SELECT fingerprint, response FROM idempotency_keys WHERE user_id = $1 AND key = $2',
++    [userId, key],
++  );
++  // The key expired and was removed between the two statements, so it is free again.
++  if (!saved) return claimKey(manager, request);
++  if (saved.fingerprint !== fingerprint) {
++    throw new UnprocessableEntityException({
++      statusCode: 422,
++      error: 'Unprocessable Entity',
++      code: 'IDEMPOTENCY_KEY_REUSED',
++      message: 'This Idempotency-Key was already used for a different order',
++    });
++  }
++  // It went through JSON, so its dates are strings, the same as in the response.
++  return saved.response;
++}
++
++export async function saveAnswer(
++  manager: EntityManager,
++  { userId, key }: { userId: number; key: string },
++  response: object,
++): Promise<void> {
++  await manager.query('UPDATE idempotency_keys SET response = $3 WHERE user_id = $1 AND key = $2', [
++    userId,
++    key,
++    JSON.stringify(response),
++  ]);
++}
+diff --git a/labs/07-idempotency/api/src/orders/orders.controller.ts b/labs/07-idempotency/api/src/orders/orders.controller.ts
+index 6fea9ce..aaeb442 100644
+--- a/labs/07-idempotency/api/src/orders/orders.controller.ts
++++ b/labs/07-idempotency/api/src/orders/orders.controller.ts
+@@ -2,6 +2,7 @@ import { Body, Controller, Get, Post, Query, UseGuards } from '@nestjs/common';
+ import { CurrentUser, CurrentUserGuard } from '../users/current-user.js';
+ import { User } from '../users/user.entity.js';
+ import { CreateOrderDto } from './create-order.dto.js';
++import { IdempotencyKey } from './idempotency-key.js';
+ import { ListOrdersQuery } from './list-orders.query.js';
+ import { OrdersService, type OrderView } from './orders.service.js';
+ 
+@@ -19,7 +20,11 @@ export class OrdersController {
+   }
+ 
+   @Post('orders')
+-  create(@CurrentUser() user: User, @Body() body: CreateOrderDto): Promise<OrderView> {
+-    return this.orders.create(user.id, body.items);
++  create(
++    @CurrentUser() user: User,
++    @Body() body: CreateOrderDto,
++    @IdempotencyKey() key: string | undefined,
++  ): Promise<OrderView> {
++    return this.orders.create(user.id, body.items, key);
+   }
+ }
+diff --git a/labs/07-idempotency/api/src/orders/orders.module.ts b/labs/07-idempotency/api/src/orders/orders.module.ts
+index f58d23f..502c980 100644
+--- a/labs/07-idempotency/api/src/orders/orders.module.ts
++++ b/labs/07-idempotency/api/src/orders/orders.module.ts
+@@ -1,11 +1,12 @@
+ import { Module } from '@nestjs/common';
+ import { UsersModule } from '../users/users.module.js';
++import { IdempotencyKeyCleanup } from './idempotency-key-cleanup.js';
+ import { OrdersController } from './orders.controller.js';
+ import { OrdersService } from './orders.service.js';
+ 
+ @Module({
+   imports: [UsersModule],
+   controllers: [OrdersController],
+-  providers: [OrdersService],
++  providers: [OrdersService, IdempotencyKeyCleanup],
+ })
+ export class OrdersModule {}
+diff --git a/labs/07-idempotency/api/src/orders/orders.service.ts b/labs/07-idempotency/api/src/orders/orders.service.ts
+index 77320f0..7735d19 100644
+--- a/labs/07-idempotency/api/src/orders/orders.service.ts
++++ b/labs/07-idempotency/api/src/orders/orders.service.ts
+@@ -1,3 +1,4 @@
++import { createHash } from 'node:crypto';
+ import {
+   BadRequestException,
+   ConflictException,
+@@ -8,6 +9,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
+ import { DataSource, In } from 'typeorm';
+ import { Product } from '../products/product.entity.js';
+ import { type CreateOrderItemDto, MAX_QUANTITY } from './create-order.dto.js';
++import { claimKey, saveAnswer } from './idempotency-key.js';
+ import { OrderItem } from './order-item.entity.js';
+ import {
+   type LatestOrdersFilter,
+@@ -37,7 +39,7 @@ export class OrdersService {
+     return orders.map((order) => toView(order, itemsByOrder.get(order.id) ?? []));
+   }
+ 
+-  async create(userId: number, requested: CreateOrderItemDto[]): Promise<OrderView> {
++  async create(userId: number, requested: CreateOrderItemDto[], key?: string): Promise<OrderView> {
+     const quantities = new Map<number, number>();
+     for (const { productId, quantity } of requested) {
+       quantities.set(productId, (quantities.get(productId) ?? 0) + quantity);
+@@ -48,6 +50,13 @@ export class OrdersService {
+     const productIds = [...quantities.keys()];
+ 
+     return this.dataSource.transaction(async (manager) => {
++      // First of all: for a repeat, the answer does not depend on the stock of today.
++      if (key !== undefined) {
++        const fingerprint = fingerprintOf(quantities);
++        const saved = await claimKey<OrderView>(manager, { userId, key, fingerprint });
++        if (saved) return saved;
++      }
++
+       // Rows are locked in id order, so two overlapping orders cannot deadlock.
+       const products = await manager.find(Product, {
+         where: { id: In(productIds) },
+@@ -114,7 +123,7 @@ export class OrdersService {
+         })),
+       );
+ 
+-      return toView(
++      const view = toView(
+         order,
+         items.map(({ productId, productName, quantity, unitPriceCents }) => ({
+           productId,
+@@ -123,10 +132,18 @@ export class OrdersService {
+           unitPriceCents,
+         })),
+       );
++      if (key !== undefined) await saveAnswer(manager, { userId, key }, view);
++      return view;
+     });
+   }
+ }
+ 
++/** The same products and quantities give the same value, in whatever order they were sent. */
++function fingerprintOf(quantities: Map<number, number>): string {
++  const lines = [...quantities].sort(([a], [b]) => a - b);
++  return createHash('sha256').update(JSON.stringify(lines)).digest('hex');
++}
++
+ function toView(order: Order, items: OrderItemView[]): OrderView {
+   const { id, status, totalCents, createdAt } = order;
+   return { id, status, totalCents, createdAt, items };
+diff --git a/labs/07-idempotency/api/test/idempotency.test.ts b/labs/07-idempotency/api/test/idempotency.test.ts
+new file mode 100644
+index 0000000..f7874b6
+--- /dev/null
++++ b/labs/07-idempotency/api/test/idempotency.test.ts
+@@ -0,0 +1,131 @@
++import 'reflect-metadata';
++import type { Server } from 'node:http';
++import type { INestApplication } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
++import request from 'supertest';
++import { DataSource } from 'typeorm';
++import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
++import { AppModule } from '../src/app.module.js';
++import { setupApp } from '../src/app.setup.js';
++import { IdempotencyKeyCleanup } from '../src/orders/idempotency-key-cleanup.js';
++import type { OrderView } from '../src/orders/orders.service.js';
++
++const ALICE = 1;
++const BOB = 2;
++const CUP = [{ productId: 1, quantity: 1 }];
++
++let app: INestApplication<Server>;
++let dataSource: DataSource;
++
++beforeAll(async () => {
++  const module = await Test.createTestingModule({ imports: [AppModule] }).compile();
++  app = module.createNestApplication();
++  setupApp(app);
++  await app.init();
++  dataSource = app.get(DataSource);
++});
++
++afterAll(() => app.close());
++
++beforeEach(async () => {
++  await dataSource.query('TRUNCATE order_items, orders, products, users RESTART IDENTITY CASCADE');
++  await dataSource.query(`
++    INSERT INTO users (email, name) VALUES ('alice@example.com', 'Alice'), ('bob@example.com', 'Bob')
++  `);
++  await dataSource.query(`
++    INSERT INTO products (name, description, price_cents, stock)
++    VALUES ('Cup', 'A cup', 1000, 1), ('Lamp', 'A lamp', 2500, 100)
++  `);
++});
++
++function buy(userId: number, key: string | undefined, items: object[]) {
++  const post = request(app.getHttpServer()).post('/api/orders').set('X-User-Id', String(userId));
++  if (key !== undefined) post.set('Idempotency-Key', key);
++  return post.send({ items });
++}
++
++async function count(table: string): Promise<number> {
++  const rows = await dataSource.query<{ count: number }[]>(`SELECT count(*) FROM ${table}`);
++  return rows[0]?.count ?? Number.NaN;
++}
++
++const setStock = (id: number, stock: number) =>
++  dataSource.query('UPDATE products SET stock = $2 WHERE id = $1', [id, stock]);
++
++describe('POST /api/orders with Idempotency-Key', () => {
++  it('repeats the first answer, even after the last item was sold and the price changed', async () => {
++    const first = await buy(ALICE, 'key', CUP).expect(201);
++    await dataSource.query('UPDATE products SET price_cents = 9999');
++    const repeat = await buy(ALICE, 'key', CUP).expect(201);
++    expect(repeat.text).toBe(first.text);
++    expect(await count('orders')).toBe(1);
++  });
++
++  it('creates one order for parallel repeats', async () => {
++    const answers = await Promise.all(Array.from({ length: 30 }, () => buy(ALICE, 'key', CUP)));
++    expect(new Set(answers.map(({ status }) => status))).toEqual(new Set([201]));
++    expect(new Set(answers.map(({ text }) => text)).size).toBe(1);
++    expect(await count('orders')).toBe(1);
++  });
++
++  it('refuses the same key with other content', async () => {
++    await buy(ALICE, 'key', [{ productId: 2, quantity: 1 }]).expect(201);
++    for (const items of [[{ productId: 2, quantity: 2 }], CUP]) {
++      const refusal = await buy(ALICE, 'key', items).expect(422);
++      expect(refusal.body).toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
++    }
++    expect(await count('orders')).toBe(1);
++  });
++
++  it('treats the same products in another order as the same content', async () => {
++    const lamp = { productId: 2, quantity: 1 };
++    const first = await buy(ALICE, 'key', [...CUP, lamp]).expect(201);
++    const repeat = await buy(ALICE, 'key', [lamp, ...CUP]).expect(201);
++    expect(repeat.text).toBe(first.text);
++  });
++
++  it('keeps the keys of two users apart', async () => {
++    const items = [{ productId: 2, quantity: 1 }];
++    const first = await buy(ALICE, 'key', items).expect(201);
++    const second = await buy(BOB, 'key', items).expect(201);
++    expect((second.body as OrderView).id).not.toBe((first.body as OrderView).id);
++  });
++
++  it('forgets a refused attempt, so a repeat after a restock succeeds', async () => {
++    await setStock(1, 0);
++    await buy(ALICE, 'key', CUP).expect(409);
++    expect(await count('idempotency_keys')).toBe(0);
++    await setStock(1, 1);
++    await buy(ALICE, 'key', CUP).expect(201);
++  });
++
++  it('rejects an empty or too long key', async () => {
++    await buy(ALICE, '', CUP).expect(400);
++    await buy(ALICE, 'k'.repeat(256), CUP).expect(400);
++    expect(await count('orders')).toBe(0);
++    await buy(ALICE, 'k'.repeat(255), CUP).expect(201);
++  });
++
++  it('creates an order for every request without a key', async () => {
++    const items = [{ productId: 2, quantity: 1 }];
++    await buy(ALICE, undefined, items).expect(201);
++    await buy(ALICE, undefined, items).expect(201);
++    expect(await count('orders')).toBe(2);
++    expect(await count('idempotency_keys')).toBe(0);
++  });
++
++  it('removes only the keys older than 24 hours', async () => {
++    const items = [{ productId: 2, quantity: 1 }];
++    const first = await buy(ALICE, 'old', items).expect(201);
++    const recent = await buy(ALICE, 'recent', items).expect(201);
++    await dataSource.query(`
++      UPDATE idempotency_keys
++      SET created_at = now() - CASE key WHEN 'old' THEN interval '25 hours' ELSE interval '23 hours' END
++    `);
++    const cleanup = app.get(IdempotencyKeyCleanup);
++    await Promise.all([cleanup.removeExpired(), cleanup.removeExpired()]);
++
++    expect((await buy(ALICE, 'recent', items).expect(201)).text).toBe(recent.text);
++    expect((await buy(ALICE, 'old', items).expect(201)).text).not.toBe(first.text);
++  });
++});
