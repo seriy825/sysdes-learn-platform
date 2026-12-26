@@ -38,9 +38,9 @@ CREATE TABLE idempotency_keys (
 2. If a row was inserted, this is the first request. Check the stock, create the order, save the answer in the row of the key, commit.
 3. If no row was inserted, the order already exists. Read the row. If the fingerprint is different, answer 422. Otherwise return the saved answer.
 
-**Parallel repeats.** The primary key is a unique index. When another unfinished transaction has inserted the same key, PostgreSQL makes the second `INSERT` wait until that transaction ends ([Index Uniqueness Checks](https://www.postgresql.org/docs/current/index-unique-checks.html)):
+**Parallel repeats.** The primary key is a unique index. When another unfinished transaction has inserted the same key, PostgreSQL makes the second `INSERT` wait until that transaction ends ([Index Uniqueness Checks](https://www.postgresql.org/docs/18/index-unique-checks.html)):
 
-- it committed: the `INSERT` does nothing. The next `SELECT` is a new statement, and at Read Committed every statement sees all that was committed before it started ([Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html)). So it finds the saved answer.
+- it committed: the `INSERT` does nothing. The next `SELECT` is a new statement, and at Read Committed every statement sees all that was committed before it started ([Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html)). So it finds the saved answer.
 - it rolled back: the key is free, and the waiting request takes it.
 
 **Why the key comes first.** A repeat must not look at the stock: the item was already sold to this customer. The claim also makes parallel repeats wait before they do any work.
@@ -64,6 +64,7 @@ CREATE TABLE idempotency_keys (
 | compare the user and the cart, without a key | a real second purchase of the same thing is lost |
 | a key that is unique for all users | the second user gets the answer to the order of the first one |
 | the key is committed before the order, in its own transaction | an attempt that breaks midway leaves a key without an order, and all repeats are stuck |
+| the same, with a `catch` that deletes the key when the order fails | it helps against errors, but in a killed process no `catch` runs, and the key stays |
 | the content is not compared | a client that uses a key twice is told that its second order was placed |
 | the key is looked up or saved after the stock check | a repeat for the last item gets `OUT_OF_STOCK`, although the customer has bought it |
 

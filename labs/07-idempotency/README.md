@@ -50,7 +50,7 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 6. the same key with other content gets 422 and creates nothing, also when both requests arrive at once;
 7. a key belongs to one user and one purchase: the same key of another user, and a new key with the same content, are new orders;
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
-9. when the database connection of the first attempt is cut in the middle, no order is left, the API survives, and a repeat creates the order at the latest 10 seconds later.
+9. when the API process is killed in the middle of the first attempt, a repeat to another copy creates the order at the latest 10 seconds later, and there is exactly one order. The check starts an API process of its own for this.
 
 The check works with its own users and products and deletes them at the end, together with every row that references them. Rows in your table without a foreign key may stay.
 
@@ -127,7 +127,7 @@ For a repeat, the current stock does not matter: the item was already sold to th
 <summary>Open when the check has passed: there are answers here</summary>
 
 1. **A refused attempt.** The first request got `OUT_OF_STOCK`, then the stock was filled up, and the client repeats with the same key. Do you run the request again or repeat the refusal? The check accepts both. What would your customer expect, and what would the author of a client library expect?
-2. **A process that dies.** Some solutions save the key first and delete it in a `catch` when the order fails. They pass the check, because the check cuts only the database connection. What happens when the whole API process is killed at that moment?
+2. **Work outside of the database.** Now a call to a payment provider becomes a part of the purchase, and the process dies right after that call. The database rolls back everything. What does the repeat do with the payment?
 3. **How long to keep keys.** The table grows with every order. What happens to a repeat that arrives after the key was deleted?
 4. **What a waiting repeat costs.** If a repeat waits in the database, it holds a connection from the pool. How many impatient clients does it take to stop one copy of the API?
 5. **Building the answer again.** If you build the answer from the order instead of saving it, what does a repeat return after the order was paid or the product got another name?
@@ -211,8 +211,8 @@ Disabling the button after a click is good UI, but no protection: it does not he
 
 - [Idempotent requests](https://docs.stripe.com/api/idempotent_requests), Stripe documentation: a contract used in production. API v1 allows keys of up to 255 characters, removes them after at least 24 hours and compares the parameters
 - [The Idempotency-Key HTTP Header Field](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header-09), IETF draft, version 09, not an RFC: 400 for a missing key, 422 for another payload, 409 while the first request is in progress. It defines the value as a quoted string, while Stripe sends it without quotes. Our API takes the value as it is
-- [Index Uniqueness Checks](https://www.postgresql.org/docs/current/index-unique-checks.html), PostgreSQL documentation: what happens when two transactions insert the same key
-- [Transaction Isolation](https://www.postgresql.org/docs/current/transaction-iso.html), PostgreSQL documentation: what a statement sees at Read Committed
+- [Index Uniqueness Checks](https://www.postgresql.org/docs/18/index-unique-checks.html), PostgreSQL documentation: what happens when two transactions insert the same key
+- [Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html), PostgreSQL documentation: what a statement sees at Read Committed
 - [Idempotent](https://developer.mozilla.org/en-US/docs/Glossary/Idempotent), MDN: which HTTP methods are idempotent by definition
 - [Toxiproxy](https://github.com/Shopify/toxiproxy#toxics): the kinds of network problems it can simulate, here `limit_data`
 

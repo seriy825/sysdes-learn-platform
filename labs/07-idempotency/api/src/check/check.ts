@@ -1,5 +1,7 @@
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve4 } from 'node:dns/promises';
+import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DataSource } from 'typeorm';
@@ -18,6 +20,8 @@ const ANSWER_TIMEOUT_MS = 15_000;
 const RECOVERY_MS = 11_000;
 /** Parallel requests are held this long at a locked product, so that they really overlap. */
 const OVERLAP_MS = 500;
+/** Where the check runs an API process of its own, the third copy, to kill it. */
+const OWN_API = { index: 2, port: '3100', metricsPort: '9465', startTimeoutMs: 30_000 };
 const TEST_NAME = 'idempotency-check';
 
 interface Answer {
@@ -44,7 +48,11 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   try {
     await removeTestData(cleaner, addresses);
     try {
-      const shop = new TestShop(context.dataSource, first, second);
+      const shop = new TestShop(context.dataSource, [
+        first,
+        second,
+        `http://127.0.0.1:${OWN_API.port}`,
+      ]);
       const creation = () => checkOrderCreation({ ...context, dataSource: cleaner });
       return { results: await runSteps(shop, creation) };
     } finally {
@@ -101,9 +109,9 @@ async function runSteps(
       () => lastItem(shop),
     ],
     [
-      'After an attempt that broke midway a repeat creates the order',
-      'The database connection was cut in the middle of the first attempt. What did that attempt leave behind, and what does the repeat make of it?',
-      () => brokenAttempt(shop),
+      'After the API process died midway a repeat creates the order',
+      'The process was killed in the middle of the first attempt, so none of its code could run any more. What did the attempt leave in the database, and what does the repeat make of it?',
+      () => killedAttempt(shop),
     ],
   ];
 
@@ -299,46 +307,78 @@ async function lastItem(shop: TestShop): Promise<Outcome> {
   };
 }
 
-async function brokenAttempt(shop: TestShop): Promise<Outcome> {
+async function killedAttempt(shop: TestShop): Promise<Outcome> {
   const userId = await shop.addUser();
   const productId = await shop.addProduct();
   const items = [{ productId, quantity: 1 }];
   const key = newKey();
 
-  const sent: Promise<Answer>[] = [];
-  await shop.whileLocked([productId], async (lockOwner) => {
-    sent.push(shop.buy(0, userId, key, items));
-    await shop.disconnectBlockedBy(lockOwner);
+  await whileOwnApiRuns(async (kill) => {
+    let sessions: number[] = [];
+    await shop.whileLocked([productId], async (lockOwner) => {
+      const attempt = shop.buy(OWN_API.index, userId, key, items);
+      sessions = await shop.waitForBlockedBy(lockOwner);
+      await kill();
+      await attempt;
+    });
+    await shop.waitForEndOf(sessions);
   });
-  const [broken] = await Promise.all(sent);
-  if (!broken || broken.status === 0) {
-    throw new Error('The API did not survive a lost database connection.');
-  }
   const left = await shop.countOrders(userId);
-  const expectedLeft = broken.status === 201 ? 1 : 0;
 
   const startedAt = performance.now();
   const repeat = await shop.buyUntilKnown(0, userId, key, items);
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
   const orders = await shop.countOrders(userId);
+  const sold = STOCK - (await shop.stockOf(productId));
   return {
-    passed: left === expectedLeft && repeat.status === 201 && orders === 1,
-    detail: `The interrupted attempt got ${describe(broken)} and left ${left} orders. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1.`,
+    // An order of the first attempt is fine only if the repeat returns it.
+    passed: repeat.status === 201 && orders === 1 && sold === 1,
+    detail: `The killed attempt left ${left} orders. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
   };
+}
+
+/** Runs one more API process inside this container. It is dead when the function returns. */
+async function whileOwnApiRuns(
+  action: (kill: () => Promise<void>) => Promise<void>,
+): Promise<void> {
+  const { port, metricsPort, startTimeoutMs } = OWN_API;
+  const api = spawn(process.execPath, ['dist/main.js'], {
+    env: { ...process.env, PORT: port, METRICS_PORT: metricsPort },
+    stdio: 'ignore',
+  });
+  const exited = once(api, 'exit');
+  const kill = async () => {
+    api.kill('SIGKILL');
+    await exited;
+  };
+  try {
+    const deadline = performance.now() + startTimeoutMs;
+    const isReady = () =>
+      fetch(`http://127.0.0.1:${port}/api/health`).then(
+        ({ ok }) => ok,
+        () => false,
+      );
+    while (!(await isReady())) {
+      if (api.exitCode !== null || performance.now() > deadline) {
+        throw new Error('The check could not start an API process of its own.');
+      }
+      await sleep(100);
+    }
+    await action(kill);
+  } finally {
+    await kill();
+  }
 }
 
 /** Test users and products of this check, and purchases sent to a chosen copy of the API. */
 class TestShop {
   /** The API holds a request forever, so further steps would only wait. */
   stuck = false;
-  private readonly copies: [string, string];
 
   constructor(
     private readonly dataSource: DataSource,
-    ...copies: [string, string]
-  ) {
-    this.copies = copies;
-  }
+    private readonly copies: [string, string, string],
+  ) {}
 
   async addUser(): Promise<number> {
     return this.insert('INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id', [
@@ -427,19 +467,32 @@ class TestShop {
     });
   }
 
-  /** Cuts the database connection of the request that waits for the given session. */
-  async disconnectBlockedBy(lockOwner: number): Promise<void> {
+  /** Returns the database sessions of the request that waits for the given one. */
+  async waitForBlockedBy(lockOwner: number): Promise<number[]> {
     const deadline = performance.now() + ANSWER_TIMEOUT_MS;
     while (performance.now() < deadline) {
-      const disconnected = await this.dataSource.query<unknown[]>(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-         WHERE $1 = ANY(pg_blocking_pids(pid))`,
+      const blocked = await this.dataSource.query<{ pid: number }[]>(
+        'SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))',
         [lockOwner],
       );
-      if (disconnected.length > 0) return;
+      if (blocked.length > 0) return blocked.map(({ pid }) => pid);
       await sleep(50);
     }
     throw new Error('The purchase did not try to change the stock of its product.');
+  }
+
+  /** The session of a killed client lives until its statement gets the lock. */
+  async waitForEndOf(sessions: number[]): Promise<void> {
+    const deadline = performance.now() + ANSWER_TIMEOUT_MS;
+    while (performance.now() < deadline) {
+      const alive = await this.dataSource.query<unknown[]>(
+        'SELECT 1 FROM pg_stat_activity WHERE pid = ANY($1)',
+        [sessions],
+      );
+      if (alive.length === 0) return;
+      await sleep(50);
+    }
+    throw new Error('The database session of the killed API process did not end.');
   }
 }
 
