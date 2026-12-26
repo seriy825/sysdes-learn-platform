@@ -1,0 +1,64 @@
+diff --git a/labs/06-overselling/api/src/orders/orders.service.ts b/labs/06-overselling/api/src/orders/orders.service.ts
+index ceb9337..77320f0 100644
+--- a/labs/06-overselling/api/src/orders/orders.service.ts
++++ b/labs/06-overselling/api/src/orders/orders.service.ts
+@@ -48,9 +48,11 @@ export class OrdersService {
+     const productIds = [...quantities.keys()];
+ 
+     return this.dataSource.transaction(async (manager) => {
++      // Rows are locked in id order, so two overlapping orders cannot deadlock.
+       const products = await manager.find(Product, {
+         where: { id: In(productIds) },
+         order: { id: 'ASC' },
++        lock: { mode: 'pessimistic_write' },
+       });
+ 
+       const found = new Set(products.map((product) => product.id));
+@@ -87,10 +89,13 @@ export class OrdersService {
+         });
+       }
+ 
+-      // Rows are updated in id order, so two overlapping orders cannot deadlock.
+-      for (const { productId, quantity, available } of items) {
+-        await manager.update(Product, { id: productId }, { stock: available - quantity });
+-      }
++      await manager.query(
++        `UPDATE products AS p
++         SET stock = p.stock - r.quantity
++         FROM unnest($1::bigint[], $2::integer[]) AS r (product_id, quantity)
++         WHERE p.id = r.product_id`,
++        [items.map((item) => item.productId), items.map((item) => item.quantity)],
++      );
+ 
+       const order = await manager.save(
+         manager.create(Order, {
+diff --git a/labs/06-overselling/api/test/api.test.ts b/labs/06-overselling/api/test/api.test.ts
+index f487978..a69273e 100644
+--- a/labs/06-overselling/api/test/api.test.ts
++++ b/labs/06-overselling/api/test/api.test.ts
+@@ -215,6 +215,25 @@ describe('POST /api/orders', () => {
+   ])('rejects items %j', async (items) => {
+     await createOrder(ALICE, items).expect(400);
+   });
++
++  it('never oversells under concurrent purchases', async () => {
++    const before = await countOrders();
++    const responses = await Promise.all(
++      Array.from({ length: 30 }, (_, index) =>
++        // Opposite item order in half of the requests would deadlock without ordered locking.
++        createOrder(1 + (index % 3), [
++          { productId: 1 + (index % 2), quantity: 1 },
++          { productId: 2 - (index % 2), quantity: 1 },
++        ]),
++      ),
++    );
++    const statuses = responses.map((response) => response.status);
++    expect(statuses.filter((status) => status === 201)).toHaveLength(5);
++    expect(statuses.filter((status) => status === 409)).toHaveLength(25);
++    expect(await stockOf(1)).toBe(5);
++    expect(await stockOf(2)).toBe(0);
++    expect(await countOrders()).toBe(before + 5);
++  });
+ });
+ 
+ describe('products, users, health', () => {
