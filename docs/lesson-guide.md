@@ -1,0 +1,87 @@
+# Lesson guide (for lesson authors)
+
+The course is one small shop app and 26 lessons. Every lesson reproduces ONE system design problem from [topics.md](topics.md). A developer runs it, sees the problem, finds the cause, fixes it, and proves the fix.
+
+## Boundaries
+- Work only in `labs/NN-slug/`. Never edit `base/`, `scripts/`, the root files, `docs/` or another lesson. If the base needs a change, ask the platform lead and describe the need.
+- Start with `make new-lab LAB=NN SLUG=slug`. It copies the healthy base; your lesson then plants its one problem.
+- Branch `lab/NN-slug`, one pull request per lesson, merged after the lesson's tester accepts it and `make verify-lab LAB=NN` passes.
+
+## Workflow
+
+Run everything inside `labs/NN-slug/`. From the root the same commands need `LAB=NN`.
+
+1. **Create.** `make new-lab LAB=NN SLUG=slug` in the root, then `cd labs/NN-slug`, `make up`, `make seed`, `make check`. The new lesson is healthy and green.
+2. **Plant the problem** in `api/`, `compose.yml` or the data, and write `api/src/check/check.ts`. After every code change: `make up`. After every seed change: `make reset`.
+3. **Clean the start state.** `make format`, `make lint`, `make test`. Then `make check` must fail for the right reason.
+4. **Commit the start state.** The patch is built against the last commit.
+5. **Solve it** in the same files, as a learner would: edit, `make up`, `make check`. Run `make lint` and `make test` again: they must be green with the solution too.
+6. **Save the solution.** `make solution-patch` writes all uncommitted changes of the lesson, except `README.md` and `solution/`, to `solution/solution.patch`. Then `make solution-revert` restores the start state, files and schema.
+7. **Prove it.** `make verify-lab` needs only the patch, not a commit. It uses its own compose project, volumes and free ports, so your data stays. It fails if the patch no longer applies, if the check passes at the start or fails with the solution, and if the revert leaves a trace in files or schema. Stop other lessons first, they distort the numbers.
+8. **Commit** the patch and the texts.
+
+If the start code changes later, the patch may go stale. Apply what still fits with `git apply --3way solution/solution.patch`, fix the rest, `git reset`, then repeat steps 5 to 7. `make start` returns to the last commit with a fresh database and moves uncommitted files to `git stash`.
+
+To see what your lesson changed in the API: `git diff --no-index base/api labs/NN-slug/api` in the root.
+
+## The problem
+- One main problem, reproduced honestly: caused by volume, load, concurrency or failure. No `sleep`, no crippled settings, unless the topic itself is a slow dependency; then the delay lives in the simulated dependency and the README says so.
+- Everything else stays healthy. A second accidental problem is a bug.
+- Every scale simulation (limits, added latency, fewer rows) is stated in the README in one line.
+- Code and comments never reveal the defect. If a base test catches your planted problem, remove that test from the start state and add it back in the solution.
+- Runs on 4 CPUs and 16 GB RAM next to the load generator. Choose the smallest seed profile that shows the effect.
+
+## What a lesson contains
+| Path | Content |
+|---|---|
+| `README.md` | see below |
+| `compose.yml` | base services plus only the blocks the lesson needs |
+| `compose.test.yml` | services for `make test` and `make lint` |
+| `.env.example`, `Makefile` | created by `new-lab`, normally unchanged |
+| `api/` | full copy of the base API with the planted problem; the learner edits here |
+| `api/src/check/check.ts` | automatic acceptance check, the only file in `check/` you edit |
+| `web/` | only if the lesson changes the web app |
+| `load/` | k6 scenario, if the base one is not enough |
+| `db/` | extra seed data, if needed |
+| `solution/` | `solution.patch` and `README.md` with a spoiler warning and an explanation |
+
+README in Russian, in this order: symptom with measured numbers and their conditions; task; acceptance criteria; how to start; 3 to 5 collapsed hints from vague to concrete, none with the full solution; what to think about after (collapsed if it gives something away); measured comparison of variants (collapsed); 3 to 5 interview questions with collapsed answers; at work, with when NOT to use it; resources from topics.md. If the lesson starts from the solution of an earlier one, say which.
+
+## How to change the stack
+
+A lesson's `compose.yml` takes every service from base with `extends` and adds only its differences. Paths in it are relative to the lesson, paths inside base stay relative to base.
+
+| Need | Do |
+|---|---|
+| default seed profile | `db: environment: SEED_PROFILE: small`, `medium` or `full` |
+| extra data | `db/seed.sql`, plus on `db`: `environment: LESSON_SEED: /lesson/seed.sql` and `volumes: [./db:/lesson:ro]`. It runs in the transaction of the base seed, so no `VACUUM` in it. Empty your own tables first: `make reset` clears only base tables and those that reference them |
+| other limits | `cpus` and `mem_limit` on the service |
+| other PostgreSQL settings | repeat the whole `command` of `db` with your additions |
+| own k6 scenario | on `k6`: `volumes: [./load:/lesson:ro]` and `command: ['run', '--quiet', '/lesson/name.js']` |
+| Redis, load balancer, broken network | [base/blocks](../base/blocks/README.md) |
+| another process on the API image | a service that extends `api` with its own `command`, `healthcheck` and `build: ./api` |
+| a real service in tests | add it to `compose.test.yml` and to `depends_on` of `api-test` |
+| own web app | copy `base/web` (tracked files only) to `web/`, set `build: ./web` on `web`, add `web-lint` to `compose.test.yml` like `api-lint` |
+
+Seed profiles: `small` 10k users and 50k orders, `medium` 100k and 500k, `full` 1M and 5M. User 1 is heavy (5,000, 20,000 or 60,000 orders), user 2 has 12 orders, user 3 none.
+
+Migrations: never edit an applied one, and in a solution only add new files. `make solution-revert` rolls back exactly the migrations that the patch adds, so each needs a working `down`.
+
+## The check
+- `runChecks` in `api/src/check/check.ts` returns the results. Helpers in `api/src/check/lib/`: `runLoad` (parallel requests, p95), `summarizePlan` (Seq Scans and pages read), and in `shop.ts` the demo users, `latencyResult` and `checkOrderCreation`.
+- Judges behaviour, never names or the shape of the code. A different valid solution must pass.
+- Must fail at the start, fail with a typical half-solution, and pass with the solution.
+- Thresholds come from measurement, with margin for a slower laptop. Each failure prints a hint.
+- Leaves the data as it found it.
+
+## Code
+- TypeScript strict, NestJS and Next.js as in the base; same module style, linters and test setup. New behaviour gets integration tests against real services.
+- Redis client: `ioredis`. Queues: `bullmq`, with its own Redis using `noeviction`. Take shared infrastructure from `base/blocks/`.
+- Exact versions, lockfile committed, image tags pinned. No secrets, no traces of the author's environment.
+- Comments in English, only where the reason is not obvious. No dead code, no TODO.
+
+## Numbers and claims
+Only what you measured, with the limits it was measured on. Statements about PostgreSQL, Redis and so on need an official source in the resources.
+
+## Lessons that build on another
+10 and 12 start from the solution of 09; 22 from 13; 23 from 21 and 22; 24 and 25 from 22; 26 from 17. Copy the finished code; do not import from another lesson's folder.
