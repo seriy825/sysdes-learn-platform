@@ -52,7 +52,7 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
 9. when the API process is killed in the middle of the first attempt, a repeat to another copy creates the order at the latest 10 seconds later, and there is exactly one order. The check starts an API process of its own for this.
 
-The check works with its own users and products and deletes them at the end, together with every row that references them. Rows in your table without a foreign key may stay.
+The check works with its own users and products. At the end, or when you press Ctrl+C, it deletes them together with every row that references them. Rows in your table without a foreign key may stay.
 
 ## Where to start
 
