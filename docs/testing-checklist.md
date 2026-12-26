@@ -8,6 +8,7 @@ One checklist for every lesson. It turns the [lesson guide](lesson-guide.md) int
 - Report, never fix. Probe changes, such as half-solutions, stay in your clone and are never pushed.
 - Measure with no other stack running. Write down the machine, the seed profile and the limits.
 - The planted problem is not a defect. A second problem next to it is.
+- A change in `base/`, `scripts/`, the root files or `docs/` is tested too: `make lint`, `make test`, `make up`, `make seed` and `make check` for the base, then `make lint`, `make test` and `make verify-lab` for lesson 02, plus everything the change touches.
 
 ## 1. Requirements
 - [ ] The lead's requirements cover the symptom, cause, patterns, metric and interview question of this topic in [topics.md](topics.md). A different metric or scale is explained, not silently dropped.
@@ -15,23 +16,24 @@ One checklist for every lesson. It turns the [lesson guide](lesson-guide.md) int
 
 ## 2. Scope and code
 - [ ] `git diff --stat main...HEAD` shows only `labs/NN-slug/`. The branch starts from the current `main`, or merges with it without conflicts.
-- [ ] `git diff --no-index base/api labs/NN-slug/api`: every difference is the planted problem, the check, or something the requirements name. For a `FROM` lesson compare with the solved source lesson as well.
-- [ ] No file name, class, comment, log line, commit message or test in the start state gives the problem away. A base test removed because it catches the problem returns in the patch.
+- [ ] `git diff --no-index base/api labs/NN-slug/api`: every difference is the planted problem, the check, or something the requirements name. Compare a `FROM` lesson with the solved source lesson instead of the base. In `check/` only `check.ts` differs.
+- [ ] No file name, class, comment, log line or test in the start state gives the problem away. Commit messages may name the topic, as the folder and the title do, but not the place in the code or the fix. A base test removed because it catches the problem returns in the patch.
 - [ ] Exact package versions with a lockfile, and pinned image tags. Shared infrastructure comes from `base/blocks/`, with the client versions named in the guide.
 - [ ] No secrets, personal data, author's paths or proxy settings. No dead code, no TODO, no template "Draft" line.
 - [ ] Everything is in English, and the commits follow Conventional Commits with the scope `lab-NN`.
 
 ## 3. Learner's path, from a fresh clone
 - [ ] Follow the README literally, command by command: `make up`, `make seed`, then everything in its text and hints. Each command works and shows what the text says.
-- [ ] `docker compose up -d --wait` in the lesson folder also works without make (after `cp .env.example .env`).
+- [ ] `docker compose up -d --wait` in the lesson folder also works without make (after `cp .env.example .env`, which overwrites your own project name and ports: set them again before you start anything).
 - [ ] All services become healthy and stay so: no restarts, no unexpected errors in `docker compose logs`, during the load too.
 - [ ] `make down` and `make up` keep the data. `make start` returns to the start after a code edit and a hand-made schema change. `make reset` refills everything, including the lesson's own tables.
 - [ ] The lesson fits 4 CPUs and 16 GB together with its load: look at `docker stats`.
 
 ## 4. The problem
 - [ ] It shows by the README's own steps, in the numbers the README names, and you can see the cause (plan, log, metric, queue, lock), not only the symptom.
-- [ ] It is caused by volume, load, concurrency or failure. Every simulation (latency, limits, fewer rows) is stated in the README.
-- [ ] It is the only problem: the other routes and pages behave as in the healthy base.
+- [ ] It is caused by volume, load, concurrency or failure. There is no `sleep` and no crippled setting, except a delay inside a simulated dependency when that is the topic. Every simulation (latency, limits, fewer rows) is stated in the README.
+- [ ] The seed profile is the smallest one that shows the effect.
+- [ ] It is the only problem: the other routes and pages behave as in the healthy base, or, for a `FROM` lesson, as in the solved source lesson.
 
 ## 5. The check
 - [ ] At the start `make check` exits with 1, and only the results that belong to the problem fail. Exit code 2 or a crash is not a failed lesson.
@@ -46,7 +48,7 @@ One checklist for every lesson. It turns the [lesson guide](lesson-guide.md) int
 ## 6. The solution
 - [ ] `make verify-lab` passes alone on the machine, with the lesson's default profile. Keep the numbers it prints.
 - [ ] `make lint` and `make test` are green at the start and with the solution. New behaviour has integration tests against real services, and they fail without the solution.
-- [ ] `make solution`, `make check`, `make solution-revert` leave `git status` clean and the schema as before.
+- [ ] `make solution`, `make check`, `make solution-revert` leave `git status` clean and the schema as before. Every new migration has a `down` that works on filled tables.
 - [ ] It works beyond the check: use the changed routes by hand, including wrong input, an empty result and parallel requests.
 - [ ] It survives what the topic is about. If the lesson adds a component, stop and restart it, and compare the behaviour with what the texts claim.
 - [ ] `solution/README.md` has the spoiler warning, names the planted problem, and explains the fix and its price.
@@ -90,4 +92,4 @@ Severity:
 - **Minor:** anything else that has to be fixed.
 - **Observation:** a matter of taste or an idea. It does not need a fix.
 
-ACCEPT means: every item that applies was run, and no blocker, major or minor defect is open. There is no "accept with remarks". The verdict is valid for that hash only. After a fix, check the fix, everything it could affect, and always `make verify-lab`, `make lint` and `make test` again, then give a new verdict for the new hash. A rebase without conflicts keeps the verdict, but name both hashes.
+ACCEPT means: every item that applies was run, and no blocker, major or minor defect is open. The only items that may stay not run are those the test machine cannot run, such as another operating system or a blocked link, and each is listed with its reason. Lack of time is not a reason. There is no "accept with remarks". The verdict is valid for that hash only. After a fix, check the fix, everything it could affect, and always `make verify-lab`, `make lint` and `make test` again, then give a new verdict for the new hash. A rebase without conflicts keeps the verdict, but name both hashes.
