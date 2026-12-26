@@ -1,0 +1,58 @@
+name: sysdes-07
+
+# Every service comes from base. Add under a service only what this lesson changes.
+services:
+  db:
+    extends: { file: ../../base/compose.yml, service: db }
+    environment:
+      SEED_PROFILE: small
+
+  migrate:
+    extends: { file: ../../base/compose.yml, service: migrate }
+    build: ./api
+
+  api:
+    extends: { file: ../../base/compose.yml, service: api }
+    build: ./api
+    deploy:
+      replicas: 2
+
+  tools:
+    extends: { file: ../../base/compose.yml, service: tools }
+    build: ./api
+
+  toxiproxy:
+    extends: { file: ../../base/blocks/toxiproxy/compose.yml, service: toxiproxy }
+
+  toxiproxy-config:
+    extends: { file: ../../base/blocks/toxiproxy/compose.yml, service: toxiproxy-config }
+    volumes:
+      - ./toxiproxy:/config:ro
+
+  web:
+    extends: { file: ../../base/compose.yml, service: web }
+    build: ./web
+    environment:
+      API_URL: http://toxiproxy:3001
+    depends_on:
+      toxiproxy-config: { condition: service_completed_successfully }
+
+  k6:
+    extends: { file: ../../base/compose.yml, service: k6 }
+    command: ['run', '--quiet', '/lesson/purchases.js']
+    environment:
+      # The network of the buyers: the proxy "k6" in toxiproxy/proxies.json.
+      LOSSY_URL: http://toxiproxy:3002
+    volumes:
+      - ./load:/lesson:ro
+
+  prometheus:
+    extends: { file: ../../base/compose.yml, service: prometheus }
+
+  grafana:
+    extends: { file: ../../base/compose.yml, service: grafana }
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:

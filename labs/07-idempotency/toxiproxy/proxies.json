@@ -1,0 +1,21 @@
+[
+  {
+    "name": "web",
+    "listen": "0.0.0.0:3001",
+    "upstream": "api:3000"
+  },
+  {
+    "name": "k6",
+    "listen": "0.0.0.0:3002",
+    "upstream": "api:3000",
+    "toxics": [
+      {
+        "name": "lose-answers",
+        "type": "limit_data",
+        "stream": "downstream",
+        "toxicity": 0.1,
+        "attributes": { "bytes": 0 }
+      }
+    ]
+  }
+]
