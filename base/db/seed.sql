@@ -20,7 +20,7 @@ SELECT set_config('seed.profile', :'profile', false) \g /dev/null
 DO $$
 BEGIN
   IF current_setting('seed.profile') NOT IN ('small', 'medium', 'full') THEN
-    RAISE EXCEPTION 'Неизвестный профиль "%". Доступны: small, medium, full', current_setting('seed.profile');
+    RAISE EXCEPTION 'Unknown profile "%". Available: small, medium, full', current_setting('seed.profile');
   END IF;
 END $$;
 
@@ -44,12 +44,12 @@ SELECT :'profile' = 'full' AS is_full, :'profile' = 'medium' AS is_medium \gset
 
 SELECT EXISTS (SELECT 1 FROM users) AND :reset = 0 AS already_seeded \gset
 \if :already_seeded
-  \echo 'База уже заполнена, ничего не меняю. Чтобы пересоздать данные: make reset'
+  \echo 'The database is already filled, nothing was changed. To create the data again, run make reset'
   \quit
 \endif
 
 SELECT clock_timestamp() AS started_at \gset
-\echo Профиль :profile
+\echo Profile :profile
 
 BEGIN;
 
@@ -84,20 +84,20 @@ CREATE FUNCTION pg_temp.item_quantity(order_id bigint, line integer) RETURNS int
 INSERT INTO users (id, email, name, created_at)
 SELECT n,
        'user' || n || '@example.com',
-       (ARRAY['Анна', 'Иван', 'Мария', 'Олег', 'Елена', 'Павел', 'Ольга', 'Денис', 'Дарья', 'Максим'])[1 + floor(pg_temp.rnd(n, 50) * 10)::integer]
+       (ARRAY['Anna', 'Ivan', 'Maria', 'Oleg', 'Elena', 'Pavel', 'Olga', 'Denis', 'Daria', 'Maxim'])[1 + floor(pg_temp.rnd(n, 50) * 10)::integer]
          || ' ' ||
-       (ARRAY['Коваленко', 'Ткач', 'Мельник', 'Бондарь', 'Гончар', 'Кравец', 'Лысенко', 'Шевчук', 'Мороз', 'Руденко'])[1 + floor(pg_temp.rnd(n, 51) * 10)::integer],
+       (ARRAY['Kovalenko', 'Tkach', 'Melnik', 'Bondar', 'Gonchar', 'Kravets', 'Lysenko', 'Shevchuk', 'Moroz', 'Rudenko'])[1 + floor(pg_temp.rnd(n, 51) * 10)::integer],
        timestamptz '2022-12-01 00:00:00+00' + n * (interval '730 days' / :users)
 FROM generate_series(1, :users::bigint) AS n;
 
 \echo '2/5 products'
 INSERT INTO products (id, name, description, price_cents, stock, created_at)
 SELECT n,
-       (ARRAY['Кружка', 'Рюкзак', 'Лампа', 'Блокнот', 'Наушники', 'Плед', 'Термос', 'Клавиатура', 'Футболка', 'Зонт'])[1 + floor(pg_temp.rnd(n, 60) * 10)::integer]
+       (ARRAY['North', 'Orion', 'Forest', 'Wave', 'Graphite', 'Amber', 'Comet', 'Mist', 'Spark', 'Polar'])[1 + floor(pg_temp.rnd(n, 61) * 10)::integer]
          || ' ' ||
-       (ARRAY['Север', 'Орион', 'Лес', 'Волна', 'Графит', 'Янтарь', 'Комета', 'Туман', 'Искра', 'Полюс'])[1 + floor(pg_temp.rnd(n, 61) * 10)::integer]
-         || ' №' || n,
-       'Демонстрационный товар каталога. Артикул ' || lpad(n::text, 6, '0') || '.',
+       (ARRAY['Mug', 'Backpack', 'Lamp', 'Notebook', 'Headphones', 'Blanket', 'Thermos', 'Keyboard', 'T-shirt', 'Umbrella'])[1 + floor(pg_temp.rnd(n, 60) * 10)::integer]
+         || ' #' || n,
+       'Demo catalog product. SKU ' || lpad(n::text, 6, '0') || '.',
        pg_temp.price(n),
        100 + floor(pg_temp.rnd(n, 62) * 900)::integer,
        timestamptz '2023-12-01 00:00:00+00' + n * (interval '365 days' / :products)
@@ -145,7 +145,7 @@ SELECT setval(pg_get_serial_sequence('users', 'id'), :users),
 SET LOCAL session_replication_role = origin;
 \getenv lesson_seed LESSON_SEED
 \if :{?lesson_seed}
-  \echo 'Данные урока'
+  \echo 'Lesson data'
   \i :lesson_seed
 \endif
 
@@ -155,12 +155,12 @@ COMMIT;
 VACUUM (ANALYZE);
 
 \echo
-SELECT relname AS "таблица",
-       to_char(n_live_tup, 'FM999G999G999') AS "строк (оценка)",
-       pg_size_pretty(pg_total_relation_size(relid)) AS "размер с индексами"
+SELECT relname AS "table",
+       to_char(n_live_tup, 'FM999G999G999') AS "rows (estimate)",
+       pg_size_pretty(pg_total_relation_size(relid)) AS "size with indexes"
 FROM pg_stat_user_tables
 WHERE relname IN ('users', 'products', 'orders', 'order_items')
 ORDER BY pg_total_relation_size(relid);
 
-SELECT 'Готово за ' || round(extract(epoch FROM clock_timestamp() - :'started_at'::timestamptz)) || ' с' AS result \gset
+SELECT 'Done in ' || round(extract(epoch FROM clock_timestamp() - :'started_at'::timestamptz)) || ' s' AS result \gset
 \echo :result

@@ -50,7 +50,7 @@ function getOrders(key, userId) {
 
 export function setup() {
   if (http.get(`${BASE_URL}/api/health`).status !== 200) {
-    exec.test.abort('API не отвечает. Запустите приложение: make up.');
+    exec.test.abort('The API does not respond. Run make up.');
   }
 }
 
@@ -89,7 +89,7 @@ export default function () {
 export function handleSummary({ metrics }) {
   const cell = (value, width) => String(value).padStart(width);
   const lines = [
-    `\n${'Запрос'.padEnd(34)}${cell('кол-во', 8)}${cell('p50, мс', 10)}${cell('p95, мс', 10)}${cell('max, мс', 10)}`,
+    `\n${'Request'.padEnd(34)}${cell('count', 8)}${cell('p50, ms', 10)}${cell('p95, ms', 10)}${cell('max, ms', 10)}`,
   ];
   for (const [key, title] of Object.entries(ENDPOINTS)) {
     const values = metrics[`latency_${key}`]?.values;
@@ -100,7 +100,7 @@ export function handleSummary({ metrics }) {
   const { rate, count } = metrics.http_reqs.values;
   const passed = metrics.checks.values.rate;
   lines.push(
-    `\nВсего запросов: ${count}, ${rate.toFixed(1)} в секунду. Ожидаемых ответов: ${(passed * 100).toFixed(2)}%.\n`,
+    `\nTotal requests: ${count}, ${rate.toFixed(1)} per second. Expected responses: ${(passed * 100).toFixed(2)}%.\n`,
   );
   return { stdout: lines.join('\n') };
 }

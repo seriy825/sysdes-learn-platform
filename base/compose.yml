@@ -20,7 +20,7 @@ x-db-env: &db-env
   DB_PORT: 5432
   DB_NAME: ${POSTGRES_DB:-shop}
   DB_USER: ${POSTGRES_USER:-shop}
-  DB_PASSWORD: ${POSTGRES_PASSWORD:?Скопируйте .env.example в .env}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
 
 services:
   db:
@@ -36,7 +36,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-shop}
       POSTGRES_USER: ${POSTGRES_USER:-shop}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Скопируйте .env.example в .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Copy .env.example to .env}
       # Defaults for psql inside the container.
       PGDATABASE: ${POSTGRES_DB:-shop}
       PGUSER: ${POSTGRES_USER:-shop}
@@ -160,7 +160,7 @@ services:
     image: grafana/grafana:13.4.1
     profiles: [observability]
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Скопируйте .env.example в .env}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Copy .env.example to .env}
       GF_ANALYTICS_REPORTING_ENABLED: 'false'
       GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/api.json

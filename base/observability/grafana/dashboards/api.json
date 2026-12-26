@@ -1,6 +1,6 @@
 {
   "uid": "shop-api",
-  "title": "API: RPS, ошибки, задержка",
+  "title": "API: RPS, errors, latency",
   "tags": [
     "shop"
   ],
@@ -15,8 +15,8 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "RPS по маршрутам",
-      "description": "Сколько запросов в секунду обслужено",
+      "title": "RPS by route",
+      "description": "Requests served per second",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -68,8 +68,8 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Доля ошибок 5xx",
-      "description": "Ответы 4xx сюда не входят: это ошибки клиента",
+      "title": "Share of 5xx errors",
+      "description": "4xx responses are not included: they are client errors",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -123,7 +123,7 @@
       "id": 3,
       "type": "timeseries",
       "title": "p50",
-      "description": "Половина запросов быстрее этого значения",
+      "description": "Half of the requests are faster than this value",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -176,7 +176,7 @@
       "id": 4,
       "type": "timeseries",
       "title": "p95",
-      "description": "95% запросов быстрее этого значения",
+      "description": "95% of the requests are faster than this value",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -229,7 +229,7 @@
       "id": 5,
       "type": "timeseries",
       "title": "p99",
-      "description": "99% запросов быстрее этого значения",
+      "description": "99% of the requests are faster than this value",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
