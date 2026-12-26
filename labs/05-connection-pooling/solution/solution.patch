@@ -1,0 +1,237 @@
+diff --git a/labs/05-connection-pooling/api/src/app.module.ts b/labs/05-connection-pooling/api/src/app.module.ts
+index a2f3794..feecdc9 100644
+--- a/labs/05-connection-pooling/api/src/app.module.ts
++++ b/labs/05-connection-pooling/api/src/app.module.ts
+@@ -1,8 +1,10 @@
+ import { Module } from '@nestjs/common';
++import { APP_FILTER } from '@nestjs/core';
+ import { TypeOrmModule } from '@nestjs/typeorm';
+ import { Config } from './config/config.js';
+ import { ConfigModule } from './config/config.module.js';
+ import { dataSourceOptions } from './database/data-source-options.js';
++import { PoolExhaustedFilter } from './database/pool-exhausted.filter.js';
+ import { HealthController } from './health/health.controller.js';
+ import { MetricsServer } from './observability/metrics-server.js';
+ import { OrdersModule } from './orders/orders.module.js';
+@@ -18,6 +20,6 @@ import { UsersModule } from './users/users.module.js';
+     OrdersModule,
+   ],
+   controllers: [HealthController],
+-  providers: [MetricsServer],
++  providers: [MetricsServer, { provide: APP_FILTER, useClass: PoolExhaustedFilter }],
+ })
+ export class AppModule {}
+diff --git a/labs/05-connection-pooling/api/src/config/config.ts b/labs/05-connection-pooling/api/src/config/config.ts
+index 2267ca9..e284703 100644
+--- a/labs/05-connection-pooling/api/src/config/config.ts
++++ b/labs/05-connection-pooling/api/src/config/config.ts
+@@ -49,6 +49,13 @@ export class Config {
+   @Min(1)
+   @Max(200)
+   DB_POOL_SIZE: number = 10;
++
++  // Zero would mean an endless wait.
++  @ToNumber()
++  @IsInt()
++  @Min(1)
++  @Max(60_000)
++  DB_ACQUIRE_TIMEOUT_MS: number = 2000;
+ }
+ 
+ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+diff --git a/labs/05-connection-pooling/api/src/database/data-source-options.ts b/labs/05-connection-pooling/api/src/database/data-source-options.ts
+index de0db07..5c283cd 100644
+--- a/labs/05-connection-pooling/api/src/database/data-source-options.ts
++++ b/labs/05-connection-pooling/api/src/database/data-source-options.ts
+@@ -14,6 +14,8 @@ export function dataSourceOptions(config: Config): DataSourceOptions {
+     username: config.DB_USER,
+     password: config.DB_PASSWORD,
+     poolSize: config.DB_POOL_SIZE,
++    // Covers both the wait for a free pool slot and opening a new connection.
++    connectTimeoutMS: config.DB_ACQUIRE_TIMEOUT_MS,
+     entities: [User, Product, Order, OrderItem],
+     synchronize: false,
+     // Identifiers stay far below 2^53, so plain numbers are safe.
+diff --git a/labs/05-connection-pooling/api/src/database/pool-exhausted.filter.ts b/labs/05-connection-pooling/api/src/database/pool-exhausted.filter.ts
+new file mode 100644
+index 0000000..c792ea2
+--- /dev/null
++++ b/labs/05-connection-pooling/api/src/database/pool-exhausted.filter.ts
+@@ -0,0 +1,41 @@
++import { type ArgumentsHost, Catch, Logger, ServiceUnavailableException } from '@nestjs/common';
++import { BaseExceptionFilter } from '@nestjs/core';
++import type { Response } from 'express';
++
++const RETRY_AFTER_SECONDS = 1;
++
++// pg-pool gives these errors no code. The integration tests notice if an upgrade changes them.
++const ACQUIRE_TIMEOUT_MESSAGES = [
++  'timeout exceeded when trying to connect',
++  'Connection terminated due to connection timeout',
++];
++// SQLSTATE too_many_connections: PostgreSQL itself has no free connection.
++const TOO_MANY_CONNECTIONS = '53300';
++
++function isPoolExhausted(error: unknown): error is Error {
++  if (!(error instanceof Error)) return false;
++  return (
++    ACQUIRE_TIMEOUT_MESSAGES.includes(error.message) ||
++    ('code' in error && error.code === TOO_MANY_CONNECTIONS)
++  );
++}
++
++/** Answers 503 when a request got no database connection. All other errors keep their status. */
++@Catch()
++export class PoolExhaustedFilter extends BaseExceptionFilter {
++  private readonly log = new Logger(PoolExhaustedFilter.name);
++
++  override catch(error: unknown, host: ArgumentsHost): void {
++    if (!isPoolExhausted(error)) {
++      super.catch(error, host);
++      return;
++    }
++    // The client learns only that it should retry; the log keeps the reason.
++    this.log.warn(error.message);
++    host.switchToHttp().getResponse<Response>().setHeader('Retry-After', RETRY_AFTER_SECONDS);
++    super.catch(
++      new ServiceUnavailableException('The service is overloaded, try again later'),
++      host,
++    );
++  }
++}
+diff --git a/labs/05-connection-pooling/api/test/pool-exhausted.test.ts b/labs/05-connection-pooling/api/test/pool-exhausted.test.ts
+new file mode 100644
+index 0000000..5f773b4
+--- /dev/null
++++ b/labs/05-connection-pooling/api/test/pool-exhausted.test.ts
+@@ -0,0 +1,113 @@
++import 'reflect-metadata';
++import type { Server } from 'node:http';
++import type { INestApplication } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
++import request from 'supertest';
++import { DataSource, type QueryRunner } from 'typeorm';
++import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
++import { AppModule } from '../src/app.module.js';
++import { setupApp } from '../src/app.setup.js';
++import { Config, loadConfig } from '../src/config/config.js';
++
++const POOL_SIZE = 2;
++const ACQUIRE_TIMEOUT_MS = 300;
++
++let app: INestApplication<Server>;
++let dataSource: DataSource;
++let held: QueryRunner[] = [];
++
++beforeAll(async () => {
++  const config = loadConfig({
++    ...process.env,
++    DB_POOL_SIZE: String(POOL_SIZE),
++    DB_ACQUIRE_TIMEOUT_MS: String(ACQUIRE_TIMEOUT_MS),
++  });
++  const module = await Test.createTestingModule({ imports: [AppModule] })
++    .overrideProvider(Config)
++    .useValue(config)
++    .compile();
++  app = module.createNestApplication();
++  setupApp(app);
++  await app.init();
++  dataSource = app.get(DataSource);
++  await dataSource.query('TRUNCATE order_items, orders, products, users RESTART IDENTITY CASCADE');
++  await dataSource.query(`INSERT INTO users (email, name) VALUES ('alice@example.com', 'Alice')`);
++  await dataSource.query(`
++    INSERT INTO products (name, description, price_cents, stock) VALUES ('Cup', 'A cup', 1000, 10)
++  `);
++});
++
++afterEach(() => releaseConnections());
++afterAll(() => app.close());
++
++const http = () => request(app.getHttpServer());
++
++async function takeAllConnections(): Promise<void> {
++  held = Array.from({ length: POOL_SIZE }, () => dataSource.createQueryRunner());
++  await Promise.all(held.map((runner) => runner.connect()));
++}
++
++async function releaseConnections(): Promise<void> {
++  await Promise.all(held.map((runner) => runner.release()));
++  held = [];
++}
++
++describe('an exhausted connection pool', () => {
++  it('answers 503 with Retry-After within the timeout', async () => {
++    await takeAllConnections();
++    const startedAt = performance.now();
++    const responses = await Promise.all([
++      http().get('/api/products'),
++      http().get('/api/users/me').set('X-User-Id', '1'),
++      http()
++        .post('/api/orders')
++        .set('X-User-Id', '1')
++        .send({ items: [{ productId: 1, quantity: 1 }] }),
++    ]);
++    const elapsed = performance.now() - startedAt;
++
++    for (const response of responses) {
++      expect(response.status).toBe(503);
++      expect(response.headers['retry-after']).toBe('1');
++    }
++    expect(elapsed).toBeGreaterThanOrEqual(ACQUIRE_TIMEOUT_MS - 50);
++    expect(elapsed).toBeLessThan(ACQUIRE_TIMEOUT_MS + 1000);
++  });
++
++  it('serves a request that gets a connection before the timeout', async () => {
++    await takeAllConnections();
++    const waiting = http().get('/api/products/1').then();
++    await new Promise((resolve) => setTimeout(resolve, ACQUIRE_TIMEOUT_MS / 3));
++    await releaseConnections();
++    expect((await waiting).status).toBe(200);
++  });
++
++  it('recovers when the connections are back', async () => {
++    await takeAllConnections();
++    await http().get('/api/products/1').expect(503);
++    await releaseConnections();
++    // More requests than connections: a connection lost on the way would show here.
++    const responses = await Promise.all(
++      Array.from({ length: POOL_SIZE * 5 }, () => http().get('/api/products/1')),
++    );
++    expect(responses.map((response) => response.status)).toEqual(responses.map(() => 200));
++  });
++});
++
++describe('other errors', () => {
++  it('keep their status', async () => {
++    const missing = await http().get('/api/products/77').expect(404);
++    expect(missing.headers).not.toHaveProperty('retry-after');
++    await http().get('/api/products/abc').expect(400);
++  });
++
++  it('are still 500 when a query fails', async () => {
++    await dataSource.query('ALTER TABLE products RENAME TO products_away');
++    try {
++      const response = await http().get('/api/products').expect(500);
++      expect(response.headers).not.toHaveProperty('retry-after');
++    } finally {
++      await dataSource.query('ALTER TABLE products_away RENAME TO products');
++    }
++  });
++});
+diff --git a/labs/05-connection-pooling/compose.yml b/labs/05-connection-pooling/compose.yml
+index 136097e..961675e 100644
+--- a/labs/05-connection-pooling/compose.yml
++++ b/labs/05-connection-pooling/compose.yml
+@@ -26,7 +26,11 @@ services:
+     extends: { file: ../../base/compose.yml, service: api }
+     build: ./api
+     environment:
+-      DB_POOL_SIZE: 50
++      # The budget of the API: 16 of 30 connections, shared by 4 replicas. The rest is for psql,
++      # migrations, backups and the superuser reserve. Change it together with the replicas.
++      DB_POOL_SIZE: 4
++      # A request that waits longer for a connection gets a 503.
++      DB_ACQUIRE_TIMEOUT_MS: 2000
+     # Four replicas share the machine with the database and the load generator.
+     cpus: ${API_CPUS:-0.5}
+     deploy:
