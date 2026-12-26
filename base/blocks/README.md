@@ -1,8 +1,8 @@
-# Готовые блоки
+# Ready-made blocks
 
-Инфраструктура для уроков. Блок запускается, только если урок подключил его в своём `compose.yml` через `extends`. Все примеры ниже запускались вместе в одном уроке.
+Infrastructure for lessons. A block runs only if a lesson includes it in its `compose.yml` with `extends`. All the examples below were run together in one lesson.
 
-## redis: кеш или очередь
+## redis: cache or queue
 
 ```yaml
 services:
@@ -17,9 +17,9 @@ services:
       MAXMEMORY_POLICY: noeviction
 ```
 
-По умолчанию `MAXMEMORY=128mb`, `MAXMEMORY_POLICY=allkeys-lru`. Лимит контейнера 256 МБ и 0,5 CPU: при `MAXMEMORY` больше 128 МБ поднимите и `mem_limit`. На диск ничего не сохраняется. Адрес внутри сети: имя сервиса и порт 6379.
+The defaults are `MAXMEMORY=128mb` and `MAXMEMORY_POLICY=allkeys-lru`. The container is limited to 256 MB and 0.5 CPU: if `MAXMEMORY` is above 128 MB, raise `mem_limit` too. Nothing is saved to disk. The address inside the network is the service name and port 6379.
 
-## lb: nginx перед несколькими API
+## lb: nginx in front of several APIs
 
 ```yaml
 services:
@@ -40,9 +40,9 @@ services:
       lb: { condition: service_healthy }
 ```
 
-Браузер по-прежнему обращается только к web. nginx сам находит новые и пересозданные реплики через DNS Docker. Какая реплика ответила, видно в заголовке `X-Upstream` и в логе `docker compose logs lb`. Чтобы k6 и `make check` тоже шли через балансировщик, задайте `BASE_URL: http://lb:3000` сервису `k6` и `API_URL: http://lb:3000` сервису `tools`. Другой алгоритм балансировки: скопируйте `nginx.conf` в урок и подключите его в `volumes` на то же место.
+The browser still talks only to web. nginx finds new and recreated replicas by itself through Docker DNS. The `X-Upstream` header and the `docker compose logs lb` log show which replica answered. To send k6 and `make check` through the load balancer too, set `BASE_URL: http://lb:3000` for the `k6` service and `API_URL: http://lb:3000` for the `tools` service. For another balancing algorithm, copy `nginx.conf` to the lesson and mount it in `volumes` at the same path.
 
-## toxiproxy: медленная или рвущаяся сеть
+## toxiproxy: a slow or unstable network
 
 ```yaml
 services:
@@ -63,7 +63,7 @@ services:
       - ./toxiproxy:/config:ro
 ```
 
-Файл урока `toxiproxy/proxies.json`:
+The lesson file `toxiproxy/proxies.json`:
 
 ```json
 [
@@ -76,4 +76,4 @@ services:
 ]
 ```
 
-Применить изменённый файл без перезапуска: `docker compose run --rm toxiproxy-config`. После перезапуска самого контейнера `toxiproxy` настройки пропадают, их вернёт та же команда или `make up`. Виды toxics перечислены в [документации](https://github.com/Shopify/toxiproxy#toxics).
+To apply a changed file without a restart: `docker compose run --rm toxiproxy-config`. After a restart of the `toxiproxy` container itself the settings are lost; the same command or `make up` restores them. The kinds of toxics are listed in the [documentation](https://github.com/Shopify/toxiproxy#toxics).

@@ -1,420 +1,420 @@
-# Курс System Design: список тем
+# System Design course: topic list
 
-Дата исследования: 2026-12-26. Приложение: маленький e-commerce (users, products, orders, order_items), Next.js + NestJS + PostgreSQL + Redis, всё в Docker Compose.
+Research date: 2026-12-26. The app: a small e-commerce shop (users, products, orders, order_items), Next.js + NestJS + PostgreSQL + Redis, everything in Docker Compose.
 
-Обозначения ресурсов: ✅ страница открыта и просмотрена; 🔎 URL видел только в поисковой выдаче.
+Resource marks: ✅ the page was opened and read; 🔎 the URL was seen only in search results.
 
-## Как читать метрики и масштаб
+## How to read the metrics and the scale
 
-- Все цифры «до / после» это **цели (targets), а не измерения, пока лаба их не измерила**. Platformer и tester обязаны снять фактический baseline на своей машине и зафиксировать пороги от него.
-- Машина: 4 CPU, 16 GB RAM. Load generator (k6) работает на ней же и отнимает CPU, поэтому ему тоже нужен лимит.
-- **Профиль S (в репозитории `PROFILE=full`):** 1M users, 100k products, 5M orders, ~15M order_items. Seed прямо в БД (`generate_series` / `COPY`), с перекосом: есть «тяжёлые» пользователи и «горячие» товары.
-- **Профиль L (опционально, для тем 19-20):** 10M users, 30M orders, 60M order_items. Нужно заметно больше диска и времени на seed (размер не измерен).
-- **«10M / 100M users» на одной машине это симуляция:** урезаем `mem_limit` / `cpus` у PostgreSQL, чтобы данные не помещались в память; поднимаем RPS; добавляем latency через Toxiproxy. 100M users реально не воспроизводим: воспроизводим *механизм* проблемы.
-- Реплики и шарды на одном хосте делят CPU и диск. Выигрыш виден только если у каждого контейнера свой маленький лимит `cpus`, и это не доказательство прироста на реальном железе.
+- All "before / after" numbers are **targets, not measurements, until the lab has measured them**. The platformer and the tester must take the actual baseline on their own machine and set the thresholds from it.
+- The machine: 4 CPU, 16 GB RAM. The load generator (k6) runs on the same machine and takes CPU from it, so it needs a limit too.
+- **Profile S (`PROFILE=full` in the repository):** 1M users, 100k products, 5M orders, ~15M order_items. The seed goes straight into the database (`generate_series` / `COPY`) and is skewed: there are "heavy" users and "hot" products.
+- **Profile L (optional, for topics 19-20):** 10M users, 30M orders, 60M order_items. It needs much more disk space and seeding time (the size has not been measured).
+- **"10M / 100M users" on one machine is a simulation:** we cut `mem_limit` / `cpus` of PostgreSQL so that the data does not fit in memory, raise the RPS, and add latency with Toxiproxy. We do not really reproduce 100M users: we reproduce the *mechanism* of the problem.
+- Replicas and shards on one host share its CPU and disk. The gain is visible only if every container has its own small `cpus` limit, and it does not prove a gain on real hardware.
 
-## Оглавление
+## Contents
 
-| Уровень | Темы |
+| Level | Topics |
 |---|---|
-| L1. До 1M users, один сервер: запросы и корректность | 01-07 |
-| L2. До ~10M: горизонтальное масштабирование и разгрузка БД | 08-15 |
-| L3. 10M-100M: масштабирование данных | 16-20 |
-| L4. Reliability и distributed systems | 21-26 |
-| Подготовка к интервью | классические задачи, порядок ответа, оценки нагрузки |
+| L1. Up to 1M users, one server: queries and correctness | 01-07 |
+| L2. Up to ~10M: horizontal scaling and taking load off the database | 08-15 |
+| L3. 10M-100M: scaling the data | 16-20 |
+| L4. Reliability and distributed systems | 21-26 |
+| Interview preparation | classic problems, order of the answer, load estimates |
 
 ---
 
-# L1. До 1M users
+# L1. Up to 1M users
 
-## 01. Baseline: load testing и базовая observability
-- **Симптом:** «сайт тормозит», но неизвестно, где: `GET /api/products`, `/api/users/orders`, главная.
-- **Причина:** нет метрик, percentiles, structured logs и нагрузочного сценария.
-- **Куда смотреть:** RPS, p50/p95/p99, error rate; `pg_stat_statements`; correlation id в логах; k6 thresholds.
-- **Паттерны и trade-off:** RED/USE метрики, load test как регрессия. Цена: overhead, объём логов.
-- **Воспроизведение и метрика:** k6 со смешанным сценарием против профиля S. До: нет цифр. После: дашборд Prometheus/Grafana и топ-5 запросов по total time.
-- **Интервью:** «API стал медленным. С чего начнёте?»
-- **На работе:** всегда, до любой оптимизации. Не строить полный observability stack для прототипа без пользователей.
-- **Prerequisites:** нет.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/pgstatstatements.html (official) · ✅ https://grafana.com/docs/k6/latest/using-k6/thresholds/ (official) · ✅ https://grafana.com/docs/opentelemetry/instrument/node/
+## 01. Baseline: load testing and basic observability
+- **Symptom:** "the site is slow", but nobody knows where: `GET /api/products`, `/api/users/orders`, the home page.
+- **Cause:** there are no metrics, percentiles, structured logs or load scenario.
+- **Where to look:** RPS, p50/p95/p99, error rate; `pg_stat_statements`; a correlation id in the logs; k6 thresholds.
+- **Patterns and trade-offs:** RED/USE metrics, a load test as a regression test. The price: overhead, log volume.
+- **Reproduction and metric:** k6 with a mixed scenario against profile S. Before: no numbers. After: a Prometheus/Grafana dashboard and the top 5 queries by total time.
+- **Interview:** "The API has become slow. Where do you start?"
+- **At work:** always, before any optimization. Do not build a full observability stack for a prototype without users.
+- **Prerequisites:** none.
+- **Resources:** ✅ https://www.postgresql.org/docs/current/pgstatstatements.html (official) · ✅ https://grafana.com/docs/k6/latest/using-k6/thresholds/ (official) · ✅ https://grafana.com/docs/opentelemetry/instrument/node/
 
-## 02. Индексы и query plans
-- **Симптом:** `GET /api/users/orders` отвечает сотни миллисекунд и дольше.
-- **Причина:** Seq Scan по `orders` и `order_items`; нет составного индекса под `WHERE` + `ORDER BY`. PostgreSQL не создаёт индексы на foreign key автоматически.
-- **Куда смотреть:** `EXPLAIN (ANALYZE, BUFFERS)`; порядок колонок (equality, затем sort/range); covering index; лишние индексы.
-- **Паттерны и trade-off:** B-tree, composite/partial/covering index. Чтение быстрее, записи дороже, индекс занимает диск и память.
-- **Воспроизведение и метрика:** профиль `full`, индексов нет. В уроке: `make load` с 5 VU, p95 маршрута 4241 ms → 6 ms; `make check` с 10 параллельными запросами, порог p95 200 ms (измерено 11 800 ms в начале и 36 ms с решением). 50 VU не нужны: до исправления RPS почти не растёт уже между 5 и 10 VU. В плане Index Scan вместо Seq Scan.
-- **Интервью:** «Какой индекс нужен для "мои последние заказы" и почему такой порядок колонок?»
-- **На работе:** самая частая причина медленного запроса. Не индексировать маленькие таблицы и колонки «на всякий случай», особенно при write-heavy нагрузке.
+## 02. Indexes and query plans
+- **Symptom:** `GET /api/users/orders` takes hundreds of milliseconds or longer.
+- **Cause:** a Seq Scan on `orders` and `order_items`; there is no composite index for the `WHERE` + `ORDER BY`. PostgreSQL does not create indexes on foreign keys automatically.
+- **Where to look:** `EXPLAIN (ANALYZE, BUFFERS)`; column order (equality, then sort/range); covering index; redundant indexes.
+- **Patterns and trade-offs:** B-tree, composite/partial/covering index. Reads get faster, writes get more expensive, and the index takes disk space and memory.
+- **Reproduction and metric:** profile `full`, no indexes. In the lesson: `make load` with 5 VUs, p95 of the route 4241 ms → 6 ms; `make check` with 10 parallel requests, p95 threshold 200 ms (measured: 11,800 ms at the start and 36 ms with the solution). 50 VUs are not needed: before the fix, RPS hardly grows even between 5 and 10 VUs. The plan shows an Index Scan instead of a Seq Scan.
+- **Interview:** "Which index does 'my latest orders' need, and why this column order?"
+- **At work:** the most common cause of a slow query. Do not index small tables, or columns "just in case", especially under a write-heavy load.
 - **Prerequisites:** 01.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/indexes-multicolumn.html (official; там же про skip scan) · ✅ https://www.postgresql.org/docs/current/using-explain.html (official) · ✅ https://use-the-index-luke.com/
+- **Resources:** ✅ https://www.postgresql.org/docs/current/indexes-multicolumn.html (official; also covers skip scan) · ✅ https://www.postgresql.org/docs/current/using-explain.html (official) · ✅ https://use-the-index-luke.com/
 
 ## 03. N+1 queries
-- **Симптом:** страница «Мои заказы» с товарами делает 100+ SQL-запросов на один HTTP-запрос.
-- **Причина:** ORM или цикл догружает связи по одной записи.
-- **Куда смотреть:** лог SQL, число запросов на request; JOIN, `IN (...)` batch, eager loading, DataLoader.
-- **Паттерны и trade-off:** batching. Большой JOIN может дублировать строки и тянуть лишнее; два запроса с `IN` иногда лучше.
-- **Воспроизведение и метрика:** Toxiproxy +1-2 ms между api и БД (на localhost проблема почти не видна). Ориентир: 100+ запросов и p95 300 ms → 2-3 запроса и <50 ms.
-- **Интервью:** «Что такое N+1 и как его обнаружить в production?»
-- **На работе:** любые списки со связями через ORM. Не склеивать всё в один гигантский JOIN ради «одного запроса».
+- **Symptom:** the "My orders" page with its products runs 100+ SQL queries for one HTTP request.
+- **Cause:** the ORM or a loop loads the relations one record at a time.
+- **Where to look:** the SQL log, the number of queries per request; JOIN, `IN (...)` batch, eager loading, DataLoader.
+- **Patterns and trade-offs:** batching. A big JOIN can duplicate rows and fetch too much; two queries with `IN` are sometimes better.
+- **Reproduction and metric:** Toxiproxy adds 1-2 ms between the api and the database (on localhost the problem is almost invisible). Rough target: 100+ queries and p95 300 ms → 2-3 queries and <50 ms.
+- **Interview:** "What is N+1 and how do you detect it in production?"
+- **At work:** any list with relations loaded through an ORM. Do not merge everything into one giant JOIN for the sake of "a single query".
 - **Prerequisites:** 01, 02.
-- **Ресурсы:** ✅ https://www.prisma.io/docs/orm/prisma-client/queries/query-optimization-performance (official) · ✅ https://use-the-index-luke.com/sql/join/nested-loops-join-n1-problem
+- **Resources:** ✅ https://www.prisma.io/docs/orm/prisma-client/queries/query-optimization-performance (official) · ✅ https://use-the-index-luke.com/sql/join/nested-loops-join-n1-problem
 
 ## 04. Pagination: offset vs keyset (cursor)
-- **Симптом:** `GET /api/products?page=5000` намного медленнее первой страницы; в ленте дубли и пропуски.
-- **Причина:** `OFFSET` читает и выбрасывает пропущенные строки; вставки сдвигают окно; `COUNT(*)` по всей таблице.
-- **Куда смотреть:** keyset по `(created_at, id)` и индекс под него; нужен ли точный total.
-- **Паттерны и trade-off:** cursor pagination. Быстро и стабильно, но нет прыжка на произвольную страницу.
-- **Воспроизведение и метрика:** профиль S, глубокие страницы. Ориентир: p95 сотни ms → <30 ms независимо от глубины.
-- **Интервью:** «Спроектируйте API пагинации ленты.»
-- **На работе:** большие списки, экспорт, infinite scroll. Для маленькой админки с номерами страниц offset нормален.
+- **Symptom:** `GET /api/products?page=5000` is much slower than the first page; the feed shows duplicates and gaps.
+- **Cause:** `OFFSET` reads the skipped rows and throws them away; inserts shift the window; `COUNT(*)` over the whole table.
+- **Where to look:** keyset on `(created_at, id)` and an index for it; whether an exact total is needed.
+- **Patterns and trade-offs:** cursor pagination. Fast and stable, but there is no jump to an arbitrary page.
+- **Reproduction and metric:** profile S, deep pages. Rough target: p95 of hundreds of ms → <30 ms at any depth.
+- **Interview:** "Design a pagination API for a feed."
+- **At work:** large lists, exports, infinite scroll. For a small admin panel with page numbers, offset is fine.
 - **Prerequisites:** 02.
-- **Ресурсы:** ✅ https://use-the-index-luke.com/no-offset · ✅ https://www.postgresql.org/docs/current/indexes-multicolumn.html (official) · ✅ https://wiki.postgresql.org/images/3/35/Pagination_Done_the_PostgreSQL_Way.pdf
+- **Resources:** ✅ https://use-the-index-luke.com/no-offset · ✅ https://www.postgresql.org/docs/current/indexes-multicolumn.html (official) · ✅ https://wiki.postgresql.org/images/3/35/Pagination_Done_the_PostgreSQL_Way.pdf
 
 ## 05. Connection pooling
-- **Симптом:** под нагрузкой все endpoints дают 500 `too many clients already` или ждут соединение.
-- **Причина:** каждое соединение PostgreSQL это отдельный процесс; сумма app pools превышает `max_connections`; долгие транзакции держат соединения.
-- **Куда смотреть:** размер pool × число инстансов; `pg_stat_activity`; PgBouncer transaction mode и что в нём не работает (session `SET`, `LISTEN`, session advisory locks; prepared statements только protocol-level и с `max_prepared_statements` > 0).
-- **Паттерны и trade-off:** pooling, fail fast по acquire timeout. Transaction mode экономит соединения, но забирает session-фичи.
-- **Воспроизведение и метрика:** `max_connections=30`, pool 50, k6 200 VU. Error rate >0 → 0; соединений на БД ≤20-30.
-- **Интервью:** «10 инстансов сервиса и один Postgres: как управлять соединениями?»
-- **На работе:** после масштабирования инстансов и в serverless. Не ставить PgBouncer, пока хватает пула в приложении.
+- **Symptom:** under load every endpoint returns 500 `too many clients already` or waits for a connection.
+- **Cause:** every PostgreSQL connection is a separate process; the sum of the app pools exceeds `max_connections`; long transactions hold connections.
+- **Where to look:** pool size × number of instances; `pg_stat_activity`; PgBouncer transaction mode and what does not work in it (session `SET`, `LISTEN`, session advisory locks; prepared statements only at the protocol level and with `max_prepared_statements` > 0).
+- **Patterns and trade-offs:** pooling, fail fast with an acquire timeout. Transaction mode saves connections but takes away session features.
+- **Reproduction and metric:** `max_connections=30`, pool 50, k6 with 200 VUs. Error rate >0 → 0; connections to the database ≤20-30.
+- **Interview:** "10 instances of a service and one Postgres: how do you manage the connections?"
+- **At work:** after scaling out the instances, and in serverless. Do not add PgBouncer while the pool in the app is enough.
 - **Prerequisites:** 01.
-- **Ресурсы:** ✅ https://www.pgbouncer.org/features.html (official) · ✅ https://www.pgbouncer.org/config.html (official) · ✅ https://node-postgres.com/features/pooling (official; возврат клиента в pool) · ✅ https://node-postgres.com/apis/pool (official; `max` по умолчанию 10, `connectionTimeoutMillis` по умолчанию 0, то есть без timeout)
+- **Resources:** ✅ https://www.pgbouncer.org/features.html (official) · ✅ https://www.pgbouncer.org/config.html (official) · ✅ https://node-postgres.com/features/pooling (official; returning a client to the pool) · ✅ https://node-postgres.com/apis/pool (official; `max` is 10 by default, `connectionTimeoutMillis` is 0 by default, that is, no timeout)
 
-## 06. Race conditions: overselling склада
-- **Симптом:** параллельные `POST /api/orders` на последний товар продают больше, чем есть; `stock < 0`.
-- **Причина:** read-modify-write в приложении при Read Committed.
-- **Куда смотреть:** atomic `UPDATE ... SET stock = stock - $n WHERE stock >= $n`; `SELECT ... FOR UPDATE`; optimistic locking по version; isolation levels и retry на SQLSTATE 40001; deadlocks и порядок блокировок.
-- **Паттерны и trade-off:** pessimistic vs optimistic locking. Блокировки дают очередь на горячей строке, optimistic даёт retries.
-- **Воспроизведение и метрика:** stock=100, 500 параллельных заказов. До: продано >100. После: ровно 100, отрицательных остатков нет.
-- **Интервью:** «Продажа билетов: как не продать одно место дважды?»
-- **На работе:** остатки, балансы, бронирования, купоны. Не брать distributed lock, если хватает одной транзакции в одной БД.
+## 06. Race conditions: overselling stock
+- **Symptom:** parallel `POST /api/orders` requests for the last item sell more than there is; `stock < 0`.
+- **Cause:** read-modify-write in the app under Read Committed.
+- **Where to look:** atomic `UPDATE ... SET stock = stock - $n WHERE stock >= $n`; `SELECT ... FOR UPDATE`; optimistic locking by version; isolation levels and a retry on SQLSTATE 40001; deadlocks and lock order.
+- **Patterns and trade-offs:** pessimistic vs optimistic locking. Locks create a queue on a hot row, optimistic locking causes retries.
+- **Reproduction and metric:** stock=100, 500 parallel orders. Before: >100 sold. After: exactly 100, no negative stock.
+- **Interview:** "Ticket sales: how do you avoid selling one seat twice?"
+- **At work:** stock, balances, bookings, coupons. Do not reach for a distributed lock when one transaction in one database is enough.
 - **Prerequisites:** 01.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/transaction-iso.html (official) · ✅ https://www.postgresql.org/docs/current/explicit-locking.html (official)
+- **Resources:** ✅ https://www.postgresql.org/docs/current/transaction-iso.html (official) · ✅ https://www.postgresql.org/docs/current/explicit-locking.html (official)
 
 ## 07. Idempotency
-- **Симптом:** двойной клик или retry после обрыва сети создают два заказа / два платежа на `POST /api/orders`.
-- **Причина:** клиент не знает, прошёл ли запрос, а сервер не распознаёт повтор.
-- **Куда смотреть:** `Idempotency-Key`; unique constraint; запись ключа в той же транзакции; сохранённый ответ; параллельные запросы с одним ключом; TTL; тот же ключ с другим body.
-- **Паттерны и trade-off:** idempotency key, natural idempotency. Нужны хранилище ключей и политика их жизни.
-- **Воспроизведение и метрика:** Toxiproxy обрывает ответ, клиент повторяет; 1000 заказов с 10% повторов. Дубликаты >0 → 0.
-- **Интервью:** «Как сделать платёжный API безопасным для повторов?»
-- **На работе:** платежи, webhooks, consumers очередей. Не нужно для GET и естественно идемпотентных операций.
+- **Symptom:** a double click, or a retry after a dropped connection, creates two orders / two payments on `POST /api/orders`.
+- **Cause:** the client does not know whether the request went through, and the server does not recognize the repeat.
+- **Where to look:** `Idempotency-Key`; unique constraint; storing the key in the same transaction; the saved response; parallel requests with the same key; TTL; the same key with a different body.
+- **Patterns and trade-offs:** idempotency key, natural idempotency. You need storage for the keys and a policy for how long they live.
+- **Reproduction and metric:** Toxiproxy cuts off the response and the client retries; 1000 orders with 10% repeats. Duplicates >0 → 0.
+- **Interview:** "How do you make a payment API safe to retry?"
+- **At work:** payments, webhooks, queue consumers. Not needed for GET and for naturally idempotent operations.
 - **Prerequisites:** 06.
-- **Ресурсы:** ✅ https://docs.stripe.com/api/idempotent_requests (official) · ✅ https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header-09 (IETF draft, не RFC)
+- **Resources:** ✅ https://docs.stripe.com/api/idempotent_requests (official) · ✅ https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header-09 (IETF draft, not an RFC)
 
-# L2. До ~10M users
+# L2. Up to ~10M users
 
-## 08. Stateless scaling и load balancing
-- **Симптом:** после запуска 3 копий api пользователя «разлогинивает», загруженные файлы то есть, то нет.
-- **Причина:** sessions и файлы в памяти/на диске одного инстанса; одна копия Node занимает в основном одно ядро для JS.
-- **Куда смотреть:** вынести state в Redis / JWT / object storage; nginx upstream (round-robin, `least_conn`); health/readiness checks; graceful shutdown; почему sticky sessions это костыль.
-- **Паттерны и trade-off:** horizontal scaling, L7 load balancer. Появляются сетевые зависимости; сам LB может стать single point of failure.
-- **Воспроизведение и метрика:** api с `cpus: 0.5`, реплики 1 → 4 за nginx. Ориентир: RPS растёт примерно в 2.5-3.5 раза, если БД не узкое место. Учесть: nginx должен переразрешать DNS реплик (`resolve`) или перезапускаться.
-- **Интервью:** «Как масштабировать web-слой и где хранить сессии?»
-- **На работе:** HA и zero-downtime deploy. Не масштабировать вширь, когда упираетесь в БД.
+## 08. Stateless scaling and load balancing
+- **Symptom:** after starting 3 copies of the api, the user keeps getting logged out, and uploaded files appear and disappear.
+- **Cause:** sessions and files live in the memory or on the disk of one instance; one copy of Node mostly uses one core for JS.
+- **Where to look:** move state out to Redis / JWT / object storage; nginx upstream (round-robin, `least_conn`); health/readiness checks; graceful shutdown; why sticky sessions are a workaround.
+- **Patterns and trade-offs:** horizontal scaling, L7 load balancer. Network dependencies appear; the LB itself can become a single point of failure.
+- **Reproduction and metric:** api with `cpus: 0.5`, replicas 1 → 4 behind nginx. Rough target: RPS grows about 2.5-3.5 times if the database is not the bottleneck. Keep in mind: nginx must re-resolve the DNS of the replicas (`resolve`) or be restarted.
+- **Interview:** "How do you scale the web tier, and where do you keep sessions?"
+- **At work:** HA and zero-downtime deploys. Do not scale out when the database is the limit.
 - **Prerequisites:** 01, 05.
-- **Ресурсы:** ✅ https://nginx.org/en/docs/http/ngx_http_upstream_module.html (official) · ✅ https://docs.docker.com/reference/compose-file/deploy/ (official) · ✅ https://nextjs.org/docs/app/guides/self-hosting (official)
+- **Resources:** ✅ https://nginx.org/en/docs/http/ngx_http_upstream_module.html (official) · ✅ https://docs.docker.com/reference/compose-file/deploy/ (official) · ✅ https://nextjs.org/docs/app/guides/self-hosting (official)
 
-## 09. Caching: cache-aside и invalidation
-- **Симптом:** `GET /api/products/:id` и главная нагружают БД одними и теми же чтениями; после наивного кеша видна старая цена.
-- **Причина:** hot data читается из БД каждый раз; нет стратегии invalidation.
-- **Куда смотреть:** read/write ratio; cache-aside, TTL, delete после commit; гонка «старое значение записано после invalidation»; eviction policy; hit ratio.
-- **Паттерны и trade-off:** cache-aside (сравнить с write-through/write-behind). Скорость против свежести и сложности.
-- **Воспроизведение и метрика:** Zipf-распределение чтений, `cpus: 1` у БД. Hit ratio >90%, QPS в БД падает в разы, p95 ориентир 80 ms → <10 ms.
-- **Интервью:** «Как инвалидировать кеш при изменении цены?»
-- **На работе:** read-heavy и терпимо к небольшой устарелости. Не кешировать остаток при оформлении заказа и не лечить кешем отсутствующий индекс.
+## 09. Caching: cache-aside and invalidation
+- **Symptom:** `GET /api/products/:id` and the home page load the database with the same reads over and over; after adding a naive cache, the old price is shown.
+- **Cause:** hot data is read from the database every time; there is no invalidation strategy.
+- **Where to look:** read/write ratio; cache-aside, TTL, delete after commit; the race "the old value is written after the invalidation"; eviction policy; hit ratio.
+- **Patterns and trade-offs:** cache-aside (compare with write-through/write-behind). Speed versus freshness and complexity.
+- **Reproduction and metric:** Zipf-distributed reads, `cpus: 1` for the database. Hit ratio >90%, QPS to the database drops several times, rough p95 target 80 ms → <10 ms.
+- **Interview:** "How do you invalidate the cache when a price changes?"
+- **At work:** read-heavy data that tolerates being slightly stale. Do not cache stock at checkout, and do not use a cache to cure a missing index.
 - **Prerequisites:** 02, 08.
-- **Ресурсы:** ✅ https://redis.io/docs/latest/develop/use-cases/cache-aside/nodejs/ (official) · ✅ https://github.com/donnemartin/system-design-primer
+- **Resources:** ✅ https://redis.io/docs/latest/develop/use-cases/cache-aside/nodejs/ (official) · ✅ https://github.com/donnemartin/system-design-primer
 
-## 10. Cache stampede (thundering herd) и hot keys
-- **Симптом:** раз в TTL p99 главной резко растёт, БД получает сотни одинаковых запросов.
-- **Причина:** популярный ключ истёк, все запросы одновременно идут в БД; одинаковые TTL.
-- **Куда смотреть:** single-flight lock, TTL jitter, stale-while-revalidate, early refresh, `proxy_cache_lock`.
-- **Паттерны и trade-off:** request coalescing. Ожидание на lock или выдача устаревших данных.
-- **Воспроизведение и метрика:** тяжёлый запрос (~500 ms), TTL 10 s, 500 RPS. Запросов в БД на одно истечение: сотни → 1; p99 без пиков.
-- **Интервью:** «Что будет, когда истечёт самый горячий ключ?»
-- **На работе:** дорогие запросы + высокий RPS. Не нужно при низком трафике.
+## 10. Cache stampede (thundering herd) and hot keys
+- **Symptom:** once per TTL the p99 of the home page jumps, and the database receives hundreds of identical queries.
+- **Cause:** a popular key has expired and all requests go to the database at the same time; identical TTLs.
+- **Where to look:** single-flight lock, TTL jitter, stale-while-revalidate, early refresh, `proxy_cache_lock`.
+- **Patterns and trade-offs:** request coalescing. Either requests wait for the lock or stale data is served.
+- **Reproduction and metric:** a heavy query (~500 ms), TTL 10 s, 500 RPS. Database queries per expiry: hundreds → 1; p99 without spikes.
+- **Interview:** "What happens when the hottest key expires?"
+- **At work:** expensive queries + high RPS. Not needed with low traffic.
 - **Prerequisites:** 09.
-- **Ресурсы:** ✅ https://redis.io/blog/how-to-tame-the-thundering-herd-problem/ (official blog) · ✅ https://redis.io/docs/latest/develop/use-cases/cache-aside/nodejs/ (official) · ✅ https://nginx.org/en/docs/http/ngx_http_proxy_module.html (official)
+- **Resources:** ✅ https://redis.io/blog/how-to-tame-the-thundering-herd-problem/ (official blog) · ✅ https://redis.io/docs/latest/develop/use-cases/cache-aside/nodejs/ (official) · ✅ https://nginx.org/en/docs/http/ngx_http_proxy_module.html (official)
 
-## 11. Файлы: object storage, HTTP caching, CDN
-- **Симптом:** картинки товаров идут через API, забивают CPU/сеть; загрузка большого файла роняет память.
-- **Причина:** файлы проксируются приложением и лежат на локальном диске; нет `Cache-Control`.
-- **Куда смотреть:** S3-compatible storage, presigned URLs, immutable имена с hash, ETag, edge cache.
-- **Паттерны и trade-off:** large blobs мимо backend, CDN. Invalidation сложнее; presigned URL это bearer token.
-- **Воспроизведение и метрика:** SeaweedFS (S3 API) + nginx `proxy_cache` как «edge» + Toxiproxy latency до origin. **Настоящей географии нет, это симуляция.** Байты через api → ~0; hit ratio edge >90%.
-- **Важно:** в репозитории MinIO написано «THIS REPOSITORY IS NO LONGER MAINTAINED», репозиторий архивирован владельцем 25 апреля 2026 и доступен только для чтения; community edition распространяется только исходным кодом; в качестве альтернатив названы AIStor Free и AIStor Enterprise (✅ https://github.com/minio/minio). Поэтому берём SeaweedFS.
-- **Интервью:** «Как устроить upload и раздачу фото?»
-- **На работе:** любые пользовательские файлы. Не нужен CDN для внутреннего инструмента в одном регионе.
+## 11. Files: object storage, HTTP caching, CDN
+- **Symptom:** product images go through the API and use up CPU/network; uploading a large file exhausts the memory.
+- **Cause:** the app proxies the files and keeps them on the local disk; there is no `Cache-Control`.
+- **Where to look:** S3-compatible storage, presigned URLs, immutable names with a hash, ETag, edge cache.
+- **Patterns and trade-offs:** large blobs bypass the backend, CDN. Invalidation gets harder; a presigned URL is a bearer token.
+- **Reproduction and metric:** SeaweedFS (S3 API) + nginx `proxy_cache` as the "edge" + Toxiproxy latency to the origin. **There is no real geography here, it is a simulation.** Bytes through the api → ~0; edge hit ratio >90%.
+- **Important:** the MinIO repository says "THIS REPOSITORY IS NO LONGER MAINTAINED"; the owner archived it on April 25, 2026 and it is read-only; the community edition is distributed only as source code; AIStor Free and AIStor Enterprise are named as alternatives (✅ https://github.com/minio/minio). That is why we use SeaweedFS.
+- **Interview:** "How would you design photo upload and delivery?"
+- **At work:** any user files. An internal tool in one region does not need a CDN.
 - **Prerequisites:** 08.
-- **Ресурсы:** ✅ https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html (official) · ✅ https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching · ✅ https://github.com/seaweedfs/seaweedfs (official)
+- **Resources:** ✅ https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html (official) · ✅ https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/Caching · ✅ https://github.com/seaweedfs/seaweedfs (official)
 
-## 12. Next.js: rendering и caching
-- **Симптом:** страница товара рендерится долго (waterfall запросов); после изменения цены разные инстансы показывают разное; персональные данные рискуют попасть в общий кеш.
-- **Причина:** последовательные `await`; всё динамическое или наоборот закешировано; по умолчанию кеш локален для инстанса.
-- **Куда смотреть:** Server vs Client Components, `<Suspense>` streaming, `Promise.all`, Cache Components (`use cache`, `cacheLife`, `cacheTag`, `revalidateTag`), shared cache handler, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, `deploymentId`, отключение buffering в nginx.
-- **Паттерны и trade-off:** static / cached / streaming rendering (PPR). TTFB и нагрузка против свежести и сложности.
-- **Воспроизведение и метрика:** 2 инстанса Next за nginx, искусственная latency api 200 ms. TTFB ориентир 600 ms → <100 ms; после `revalidateTag` оба инстанса отдают новую цену.
-- **Интервью:** «SSR, SSG, ISR, streaming: что выбрать для страницы товара и кабинета?»
-- **На работе:** публичный SEO-трафик. Для закрытой админки сложные режимы кеша не нужны. Конкретные API зависят от версии Next.js, зафиксировать версию.
+## 12. Next.js: rendering and caching
+- **Symptom:** the product page takes long to render (a request waterfall); after a price change different instances show different prices; personal data may end up in a shared cache.
+- **Cause:** sequential `await`s; everything is dynamic or, on the contrary, cached; by default the cache is local to the instance.
+- **Where to look:** Server vs Client Components, `<Suspense>` streaming, `Promise.all`, Cache Components (`use cache`, `cacheLife`, `cacheTag`, `revalidateTag`), shared cache handler, `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, `deploymentId`, turning off buffering in nginx.
+- **Patterns and trade-offs:** static / cached / streaming rendering (PPR). TTFB and load versus freshness and complexity.
+- **Reproduction and metric:** 2 Next instances behind nginx, artificial api latency of 200 ms. Rough TTFB target 600 ms → <100 ms; after `revalidateTag` both instances serve the new price.
+- **Interview:** "SSR, SSG, ISR, streaming: what do you choose for a product page and for a user account page?"
+- **At work:** public SEO traffic. A private admin panel does not need complex cache modes. The exact APIs depend on the Next.js version, so pin the version.
 - **Prerequisites:** 08, 09, 11.
-- **Ресурсы:** ✅ https://nextjs.org/docs/app/getting-started/caching (official) · ✅ https://nextjs.org/docs/app/getting-started/fetching-data (official) · ✅ https://nextjs.org/docs/app/guides/self-hosting (official)
+- **Resources:** ✅ https://nextjs.org/docs/app/getting-started/caching (official) · ✅ https://nextjs.org/docs/app/getting-started/fetching-data (official) · ✅ https://nextjs.org/docs/app/guides/self-hosting (official)
 
-## 13. Queues и background jobs
-- **Симптом:** `POST /api/orders` длится 3 s (email, PDF invoice) и падает, если email-сервис лежит.
-- **Причина:** долгая и ненадёжная работа внутри HTTP-запроса.
-- **Куда смотреть:** BullMQ producer/worker, retries с backoff, dead-letter/failed jobs, идемпотентность job, queue depth, backpressure.
-- **Паттерны и trade-off:** async processing. Eventual consistency; доставка at-least-once, нужен мониторинг. Для очереди отдельный Redis с `maxmemory-policy noeviction`: документация BullMQ называет это единственной настройкой, гарантирующей корректную работу очередей (✅ https://docs.bullmq.io/guide/going-to-production).
-- **Воспроизведение и метрика:** mock email с задержкой 2 s и 10% ошибок. p95 `POST /api/orders` 2+ s → <200 ms; потерянных писем 0 после рестарта worker.
-- **Интервью:** «Что вынести в очередь и что делать, если worker упал посередине?»
-- **На работе:** email, отчёты, обработка медиа. Не выносить то, чей результат нужен пользователю прямо в ответе.
+## 13. Queues and background jobs
+- **Symptom:** `POST /api/orders` takes 3 s (email, PDF invoice) and fails when the email service is down.
+- **Cause:** long and unreliable work inside an HTTP request.
+- **Where to look:** BullMQ producer/worker, retries with backoff, dead-letter/failed jobs, job idempotency, queue depth, backpressure.
+- **Patterns and trade-offs:** async processing. Eventual consistency; delivery is at-least-once, and monitoring is needed. The queue gets a separate Redis with `maxmemory-policy noeviction`: the BullMQ documentation calls it the only setting that guarantees the correct behavior of the queues (✅ https://docs.bullmq.io/guide/going-to-production).
+- **Reproduction and metric:** a mock email service with a 2 s delay and 10% errors. p95 of `POST /api/orders` 2+ s → <200 ms; 0 lost emails after a worker restart.
+- **Interview:** "What do you move to a queue, and what do you do if a worker crashes halfway?"
+- **At work:** email, reports, media processing. Do not move work whose result the user needs right in the response.
 - **Prerequisites:** 07.
-- **Ресурсы:** ✅ https://docs.bullmq.io/patterns/idempotent-jobs (official) · ✅ https://docs.bullmq.io/guide/retrying-failing-jobs (official) · ✅ https://docs.bullmq.io/guide/nestjs/ (official) · ✅ https://docs.bullmq.io/guide/going-to-production (official)
+- **Resources:** ✅ https://docs.bullmq.io/patterns/idempotent-jobs (official) · ✅ https://docs.bullmq.io/guide/retrying-failing-jobs (official) · ✅ https://docs.bullmq.io/guide/nestjs/ (official) · ✅ https://docs.bullmq.io/guide/going-to-production (official)
 
 ## 14. Rate limiting
-- **Симптом:** бот долбит `POST /api/auth/login` и поиск, обычные пользователи получают timeouts.
-- **Причина:** нет квот; in-memory limiter на каждом инстансе считает отдельно.
-- **Куда смотреть:** token bucket vs sliding window, ключ (IP/user), атомарность в Redis (Lua), ответ 429 и `Retry-After`, fail-open vs fail-closed.
-- **Паттерны и trade-off:** distributed rate limiter. Защита против ложных блокировок (NAT) и зависимости от Redis.
-- **Воспроизведение и метрика:** один «абузивный» k6-сценарий + обычные. p95 обычных возвращается к baseline; лимит соблюдается суммарно по 3 инстансам.
-- **Интервью:** «Спроектируйте rate limiter.» (классический вопрос)
-- **На работе:** публичные и дорогие endpoints. Грубую защиту лучше ставить на proxy/CDN, а не писать самим.
+- **Symptom:** a bot hammers `POST /api/auth/login` and search, and ordinary users get timeouts.
+- **Cause:** there are no quotas; an in-memory limiter counts separately on every instance.
+- **Where to look:** token bucket vs sliding window, the key (IP/user), atomicity in Redis (Lua), the 429 response and `Retry-After`, fail-open vs fail-closed.
+- **Patterns and trade-offs:** distributed rate limiter. Protection versus false blocks (NAT) and a dependency on Redis.
+- **Reproduction and metric:** one "abusive" k6 scenario + ordinary ones. The p95 of ordinary users returns to the baseline; the limit holds in total across 3 instances.
+- **Interview:** "Design a rate limiter." (a classic question)
+- **At work:** public and expensive endpoints. Coarse protection is better placed on a proxy/CDN than written by hand.
 - **Prerequisites:** 08.
-- **Ресурсы:** ✅ https://redis.io/docs/latest/develop/use-cases/rate-limiter/nodejs/ (official) · ✅ https://docs.nestjs.com/security/rate-limiting (official)
+- **Resources:** ✅ https://redis.io/docs/latest/develop/use-cases/rate-limiter/nodejs/ (official) · ✅ https://docs.nestjs.com/security/rate-limiting (official)
 
 ## 15. Search
-- **Симптом:** `GET /api/products?q=...` с `ILIKE '%...%'` занимает секунды, нет ранжирования и опечаток.
-- **Причина:** B-tree не помогает при wildcard в начале; поиск требует другого индекса.
-- **Куда смотреть:** сначала PostgreSQL full text search (GIN, tsvector) и `pg_trgm`; потом, когда нужен отдельный search engine и как его синхронизировать.
-- **Паттерны и trade-off:** inverted index. Отдельный движок даёт возможности, но добавляет eventual consistency и эксплуатацию.
-- **Воспроизведение и метрика:** 100k-1M products. p95 секунды → <100 ms.
-- **Интервью:** «Как сделать поиск по каталогу и держать индекс актуальным?»
-- **На работе:** каталоги, документы. Не тащить Elasticsearch/OpenSearch, пока хватает Postgres.
+- **Symptom:** `GET /api/products?q=...` with `ILIKE '%...%'` takes seconds, without ranking or typo tolerance.
+- **Cause:** a B-tree does not help with a leading wildcard; search needs a different index.
+- **Where to look:** first PostgreSQL full text search (GIN, tsvector) and `pg_trgm`; then when a separate search engine is needed and how to keep it in sync.
+- **Patterns and trade-offs:** inverted index. A separate engine gives more features but adds eventual consistency and operations work.
+- **Reproduction and metric:** 100k-1M products. p95 of seconds → <100 ms.
+- **Interview:** "How do you build catalog search and keep the index up to date?"
+- **At work:** catalogs, documents. Do not bring in Elasticsearch/OpenSearch while Postgres is enough.
 - **Prerequisites:** 02, 04.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/textsearch-tables.html (official; tsvector и GIN) · ✅ https://www.postgresql.org/docs/current/textsearch-controls.html (official; ранжирование `ts_rank`, оно может быть дорогим) · ✅ https://www.postgresql.org/docs/current/pgtrgm.html (official; `ILIKE` по индексу и похожесть для опечаток)
+- **Resources:** ✅ https://www.postgresql.org/docs/current/textsearch-tables.html (official; tsvector and GIN) · ✅ https://www.postgresql.org/docs/current/textsearch-controls.html (official; ranking with `ts_rank`, which can be expensive) · ✅ https://www.postgresql.org/docs/current/pgtrgm.html (official; indexed `ILIKE` and similarity for typos)
 
-# L3. 10M-100M users (симуляция)
+# L3. 10M-100M users (simulation)
 
-## 16. Denormalization, materialized views, агрегаты
-- **Симптом:** dashboard «top products / выручка за месяц» выполняется 10+ s и тормозит checkout.
-- **Причина:** каждый раз агрегируются миллионы строк; индекс не убирает объём работы.
-- **Куда смотреть:** materialized view, summary table, инкрементальное обновление через job, допустимая устарелость; hot counter row; идея CQRS.
-- **Паттерны и trade-off:** precomputation / read model. Быстрое чтение против устаревания и двойной логики записи. `REFRESH` стоит ресурсов. `REFRESH MATERIALIZED VIEW CONCURRENTLY` не блокирует чтение, но требует хотя бы один `UNIQUE` index только по колонкам (не по выражению, без `WHERE`) и уже заполненный view (✅ https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html).
-- **Воспроизведение и метрика:** профиль S, запрос по всем order_items под нагрузкой checkout. 10 s → <50 ms; p95 checkout возвращается к baseline.
-- **Интервью:** «Как показывать счётчики и топы в реальном времени на большом объёме?»
-- **На работе:** отчёты, ленты, рейтинги. Не нужно, если запрос редкий и его можно запустить ночью или на replica.
+## 16. Denormalization, materialized views, aggregates
+- **Symptom:** the "top products / revenue for the month" dashboard takes 10+ s and slows down checkout.
+- **Cause:** millions of rows are aggregated every time; an index does not remove that amount of work.
+- **Where to look:** materialized view, summary table, incremental updates through a job, acceptable staleness; hot counter row; the idea of CQRS.
+- **Patterns and trade-offs:** precomputation / read model. Fast reads versus staleness and duplicated write logic. `REFRESH` costs resources. `REFRESH MATERIALIZED VIEW CONCURRENTLY` does not block reads, but it requires at least one `UNIQUE` index on columns only (no expressions, no `WHERE`) and a view that is already populated (✅ https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html).
+- **Reproduction and metric:** profile S, a query over all order_items under checkout load. 10 s → <50 ms; the p95 of checkout returns to the baseline.
+- **Interview:** "How do you show counters and top lists in real time on a large volume of data?"
+- **At work:** reports, feeds, rankings. Not needed if the query is rare and can run at night or on a replica.
 - **Prerequisites:** 02, 13.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html (official) · ✅ https://github.com/donnemartin/system-design-primer
+- **Resources:** ✅ https://www.postgresql.org/docs/current/sql-refreshmaterializedview.html (official) · ✅ https://github.com/donnemartin/system-design-primer
 
-## 17. Read replicas и replication lag
-- **Симптом:** primary перегружен чтениями; после включения replica пользователь не видит только что созданный заказ в `GET /api/users/orders`.
-- **Причина:** streaming replication по умолчанию асинхронна.
-- **Куда смотреть:** read/write splitting, read-your-writes (чтение с primary после записи, LSN), `pg_stat_replication`, уровни `synchronous_commit`.
-- **Паттерны и trade-off:** primary-replica. Масштабирует **чтения, не записи**; свежесть против latency записи.
-- **Воспроизведение и метрика:** 1 primary + 1-2 replicas, у каждой свой лимит CPU; lag имитируем `recovery_min_apply_delay = '2s'`. Пропавших «своих» заказов >0 → 0; CPU primary падает.
-- **Интервью:** «Пользователь не видит свой комментарий после публикации. Почему и что делать?»
-- **На работе:** read-heavy, отчёты, HA. Не добавлять, пока не исчерпаны индексы и кеш.
+## 17. Read replicas and replication lag
+- **Symptom:** the primary is overloaded with reads; after a replica is added, the user does not see the order they have just created in `GET /api/users/orders`.
+- **Cause:** streaming replication is asynchronous by default.
+- **Where to look:** read/write splitting, read-your-writes (reading from the primary after a write, LSN), `pg_stat_replication`, `synchronous_commit` levels.
+- **Patterns and trade-offs:** primary-replica. It scales **reads, not writes**; freshness versus write latency.
+- **Reproduction and metric:** 1 primary + 1-2 replicas, each with its own CPU limit; we simulate the lag with `recovery_min_apply_delay = '2s'`. Missing "own" orders >0 → 0; the CPU usage of the primary drops.
+- **Interview:** "A user does not see their own comment after posting it. Why, and what do you do?"
+- **At work:** read-heavy systems, reports, HA. Do not add replicas until indexes and the cache are exhausted.
 - **Prerequisites:** 05, 09.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/warm-standby.html (official) · ✅ https://www.postgresql.org/docs/current/runtime-config-replication.html (official)
+- **Resources:** ✅ https://www.postgresql.org/docs/current/warm-standby.html (official) · ✅ https://www.postgresql.org/docs/current/runtime-config-replication.html (official)
 
 ## 18. Zero-downtime migrations
-- **Симптом:** deploy с `CREATE INDEX` или изменением колонки останавливает `POST /api/orders`.
-- **Причина:** обычный `CREATE INDEX` берёт на таблицу `SHARE` lock: он конфликтует с `ROW EXCLUSIVE`, который берут `INSERT` / `UPDATE` / `DELETE` / `MERGE`, поэтому записи ждут до конца построения, а чтения идут (✅ https://www.postgresql.org/docs/current/explicit-locking.html , ✅ https://www.postgresql.org/docs/current/sql-createindex.html); часть `ALTER TABLE` берёт тяжёлый lock; старый и новый код работают одновременно.
-- **Куда смотреть:** `CREATE INDEX CONCURRENTLY` (вне транзакции, может оставить INVALID index), `lock_timeout`, expand/contract, batched backfill.
-- **Паттерны и trade-off:** expand-contract. Безопасно, но несколько deploy вместо одного.
-- **Воспроизведение и метрика:** миграция большой таблицы под k6. Ошибки и пауза записей секунды-минуты → 0 ошибок, p99 без провала.
-- **Интервью:** «Как переименовать колонку в таблице на 100M строк без простоя?»
-- **На работе:** любой production с живым трафиком. Для маленькой БД с maintenance window это лишняя работа.
+- **Symptom:** a deploy with `CREATE INDEX` or a column change stops `POST /api/orders`.
+- **Cause:** a regular `CREATE INDEX` takes a `SHARE` lock on the table: it conflicts with the `ROW EXCLUSIVE` lock taken by `INSERT` / `UPDATE` / `DELETE` / `MERGE`, so writes wait until the build ends, while reads continue (✅ https://www.postgresql.org/docs/current/explicit-locking.html , ✅ https://www.postgresql.org/docs/current/sql-createindex.html); some forms of `ALTER TABLE` take a heavy lock; old and new code run at the same time.
+- **Where to look:** `CREATE INDEX CONCURRENTLY` (outside a transaction, can leave an INVALID index), `lock_timeout`, expand/contract, batched backfill.
+- **Patterns and trade-offs:** expand-contract. Safe, but several deploys instead of one.
+- **Reproduction and metric:** a migration of a large table under k6. Errors and a write pause of seconds to minutes → 0 errors, no p99 degradation.
+- **Interview:** "How do you rename a column in a table with 100M rows without downtime?"
+- **At work:** any production system with live traffic. For a small database with a maintenance window it is unnecessary work.
 - **Prerequisites:** 02, 08.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/sql-createindex.html (official) · ✅ https://www.postgresql.org/docs/current/sql-altertable.html (official) · ✅ https://www.postgresql.org/docs/current/explicit-locking.html (official)
+- **Resources:** ✅ https://www.postgresql.org/docs/current/sql-createindex.html (official) · ✅ https://www.postgresql.org/docs/current/sql-altertable.html (official) · ✅ https://www.postgresql.org/docs/current/explicit-locking.html (official)
 
 ## 19. Partitioning
-- **Симптом:** `orders` растёт без конца: удаление старых данных через `DELETE` идёт часами и создаёт bloat; VACUUM и отчёты за последний месяц дорожают.
-- **Причина:** одна огромная таблица и её индексы; hot данные перемешаны со старыми.
-- **Что partitioning даёт:** быстрый `DETACH`/`DROP` вместо массового `DELETE`; partition pruning для запросов с фильтром по partition key; maintenance по частям; меньшие «горячие» индексы, лучше помещающиеся в память.
-- **Чего НЕ даёт:** сам по себе **не ускоряет хорошо проиндексированный point lookup**. Запрос без partition key обходит индексы всех partitions и может стать медленнее. Unique/primary key обязан включать partition key. Это не sharding: сервер тот же.
-- **Куда смотреть:** range по `created_at`, `EXPLAIN` и pruning, число partitions, миграция без простоя.
-- **Паттерны и trade-off:** declarative partitioning. Retention и locality против сложности схемы и ограничений на constraints.
-- **Воспроизведение и метрика:** профиль S/L, `mem_limit` БД меньше размера таблицы. Удаление месяца: минуты → <1 s; отчёт за месяц читает в разы меньше buffers; point lookup **не должен измениться** (проверить и показать честно).
-- **Интервью:** «Чем partitioning отличается от sharding? Когда он не поможет?»
-- **На работе:** time-series, логи, заказы с retention. Документация советует думать о нём, когда таблица больше RAM сервера.
+- **Symptom:** `orders` grows without end: removing old data with `DELETE` takes hours and creates bloat; VACUUM and reports for the last month get more expensive.
+- **Cause:** one huge table and its indexes; hot data is mixed with old data.
+- **What partitioning gives:** a fast `DETACH`/`DROP` instead of a mass `DELETE`; partition pruning for queries that filter by the partition key; maintenance in parts; smaller "hot" indexes that fit in memory better.
+- **What it does NOT give:** by itself it **does not speed up a well-indexed point lookup**. A query without the partition key goes through the indexes of all partitions and can become slower. A unique/primary key must include the partition key. It is not sharding: the server is the same.
+- **Where to look:** range by `created_at`, `EXPLAIN` and pruning, the number of partitions, migration without downtime.
+- **Patterns and trade-offs:** declarative partitioning. Retention and locality versus a more complex schema and limits on constraints.
+- **Reproduction and metric:** profile S/L, the `mem_limit` of the database is smaller than the table. Removing a month: minutes → <1 s; the monthly report reads several times fewer buffers; the point lookup **must not change** (check it and show it honestly).
+- **Interview:** "How does partitioning differ from sharding? When will it not help?"
+- **At work:** time series, logs, orders with retention. The documentation advises considering it when the table is larger than the RAM of the server.
 - **Prerequisites:** 02, 04, 18.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/ddl-partitioning.html (official) · ✅ https://www.postgresql.org/docs/current/sql-altertable.html (official; `DETACH PARTITION ... CONCURRENTLY`: более слабый lock, нельзя в транзакции и при наличии default partition)
+- **Resources:** ✅ https://www.postgresql.org/docs/current/ddl-partitioning.html (official) · ✅ https://www.postgresql.org/docs/current/sql-altertable.html (official; `DETACH PARTITION ... CONCURRENTLY`: a weaker lock, not allowed in a transaction or with a default partition)
 
-## 20. Sharding и consistent hashing
-- **Симптом:** primary упирается в записи: `POST /api/orders` растёт в latency, кеш и replicas не помогают.
-- **Причина:** все writes и весь объём на одном узле.
-- **Куда смотреть:** shard key (`user_id`), co-location orders и items, cross-shard запросы, глобальные id, hot shard / hot key, resharding, consistent hashing; готовое решение Citus против routing в приложении.
-- **Паттерны и trade-off:** horizontal partitioning по узлам. Масштаб записей против потери простых JOIN, транзакций и constraints между шардами.
-- **Воспроизведение и метрика:** 2-4 контейнера Postgres по `cpus: 0.5`, write-нагрузка, routing в NestJS (Citus как дополнительный шаг). Ориентир: write TPS на 2 шардах ≥1.6× от одного; при добавлении шарда consistent hashing переносит долю ключей, а modulo почти все. **Это модель, общий диск ограничит результат.**
-- **Обсуждение: выбор хранилища (SQL vs NoSQL), без лабы.**
-  - Типы: **key-value** (чтение и запись по ключу), **document** (документ хранит всё об объекте), **wide-column** (колонки сгруппированы в column families) (✅ https://github.com/donnemartin/system-design-primer).
-  - Когда это замена самостоятельному sharding PostgreSQL: access patterns известны заранее, запросы в основном по ключу, нужен рост по partitions средствами самой БД. Пример такой БД: DynamoDB (✅ https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html , official).
-  - Что теряется (на примере DynamoDB, не всех NoSQL): гибкие запросы (вне заложенных паттернов они могут быть дорогими и медленными, там же); `JOIN` (вместо них denormalization); большие транзакции (не больше 100 items) (✅ https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-relational-modeling.html , official).
-  - Для нашего магазина: orders и склад остаются в PostgreSQL; кандидаты на key-value это корзина и сессии.
-- **Интервью:** «Выберите shard key для orders. Что сломается?» и «SQL или NoSQL для этой задачи и почему?»
-- **На работе:** крайняя мера после вертикального роста, кеша, replicas, partitioning. Большинству приложений не нужен.
+## 20. Sharding and consistent hashing
+- **Symptom:** the primary has hit its write limit: the latency of `POST /api/orders` grows, and the cache and replicas do not help.
+- **Cause:** all writes and all the data are on one node.
+- **Where to look:** shard key (`user_id`), co-location of orders and items, cross-shard queries, global ids, hot shard / hot key, resharding, consistent hashing; Citus as a ready-made solution versus routing in the app.
+- **Patterns and trade-offs:** horizontal partitioning across nodes. Write scale versus the loss of simple JOINs, transactions and constraints between shards.
+- **Reproduction and metric:** 2-4 Postgres containers with `cpus: 0.5` each, write load, routing in NestJS (Citus as an extra step). Rough target: write TPS on 2 shards ≥1.6× of one; when a shard is added, consistent hashing moves a fraction of the keys, while modulo moves almost all of them. **This is a model, the shared disk will limit the result.**
+- **Discussion: choosing a data store (SQL vs NoSQL), without a lab.**
+  - Types: **key-value** (read and write by key), **document** (a document keeps everything about an object), **wide-column** (columns are grouped into column families) (✅ https://github.com/donnemartin/system-design-primer).
+  - When it replaces sharding PostgreSQL yourself: the access patterns are known in advance, queries are mostly by key, and the database itself must handle growth by partitions. An example of such a database: DynamoDB (✅ https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-general-nosql-design.html , official).
+  - What is lost (for DynamoDB, not for every NoSQL database): flexible queries (outside the planned patterns they can be expensive and slow, same source); `JOIN` (denormalization instead); large transactions (no more than 100 items) (✅ https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/bp-relational-modeling.html , official).
+  - For our shop: orders and stock stay in PostgreSQL; the candidates for key-value are the cart and sessions.
+- **Interview:** "Choose a shard key for orders. What will break?" and "SQL or NoSQL for this task, and why?"
+- **At work:** a last resort after vertical scaling, caching, replicas and partitioning. Most applications do not need it.
 - **Prerequisites:** 07, 10, 17, 19.
-- **Ресурсы:** ✅ https://docs.citusdata.com/en/stable/sharding/data_modeling.html (official) · ✅ https://github.com/donnemartin/system-design-primer · ✅ https://nginx.org/en/docs/http/ngx_http_upstream_module.html (official; пример `hash ... consistent`)
+- **Resources:** ✅ https://docs.citusdata.com/en/stable/sharding/data_modeling.html (official) · ✅ https://github.com/donnemartin/system-design-primer · ✅ https://nginx.org/en/docs/http/ngx_http_upstream_module.html (official; example of `hash ... consistent`)
 
-# L4. Reliability и distributed systems
+# L4. Reliability and distributed systems
 
 ## 21. Timeouts, retries, circuit breaker, graceful degradation
-- **Симптом:** внешний payment/recommendation сервис тормозит, и встаёт весь `checkout`, а затем и каталог.
-- **Причина:** нет timeouts; retries без backoff множат нагрузку (retry storm).
-- **Куда смотреть:** timeout на каждый remote call, capped exponential backoff + jitter, retry только идемпотентного и только на одном уровне, circuit breaker, fallback, bulkhead, load shedding.
-- **Паттерны и trade-off:** fail fast. Ложные срабатывания и частичная функциональность.
-- **Воспроизведение и метрика:** mock-сервис + Toxiproxy (latency 5 s, обрывы). p95 остальных endpoints остаётся у baseline; checkout отвечает контролируемой ошибкой <1 s.
-- **Интервью:** «Зависимость стала отвечать 30 секунд. Что произойдёт с системой?»
-- **На работе:** любой сетевой вызов. Breaker не нужен там, где нечего отдать взамен и вызов редкий: хватит timeout.
+- **Symptom:** an external payment/recommendation service is slow, and the whole `checkout` stops, then the catalog too.
+- **Cause:** there are no timeouts; retries without backoff multiply the load (retry storm).
+- **Where to look:** a timeout on every remote call, capped exponential backoff + jitter, retrying only idempotent operations and only at one level, circuit breaker, fallback, bulkhead, load shedding.
+- **Patterns and trade-offs:** fail fast. False positives and partial functionality.
+- **Reproduction and metric:** a mock service + Toxiproxy (latency 5 s, dropped connections). The p95 of the other endpoints stays at the baseline; checkout answers with a controlled error in <1 s.
+- **Interview:** "A dependency now takes 30 seconds to answer. What happens to the system?"
+- **At work:** any network call. A breaker is not needed where there is nothing to return instead and the call is rare: a timeout is enough.
 - **Prerequisites:** 01, 07.
-- **Ресурсы:** ✅ https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter (Amazon Builders' Library) · ✅ https://github.com/nodeshift/opossum (official)
+- **Resources:** ✅ https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter (Amazon Builders' Library) · ✅ https://github.com/nodeshift/opossum (official)
 
-## 22. Transactional outbox и events
-- **Симптом:** заказ есть в БД, а событие `order.created` не ушло (нет письма, склад не обновился), или наоборот.
-- **Причина:** dual write: БД и broker/queue не атомарны.
-- **Куда смотреть:** outbox table в той же транзакции, relay (polling с `FOR UPDATE SKIP LOCKED` или CDC), дедупликация у consumer, порядок событий.
-- **Паттерны и trade-off:** transactional outbox + idempotent consumer. At-least-once, задержка, чистка outbox.
-- **Воспроизведение и метрика:** убивать api между commit и publish (fault injection), 1000 заказов. Потерянных событий >0 → 0; дубли обрабатываются без эффекта.
-- **Интервью:** «Как надёжно записать в БД и отправить сообщение?»
-- **На работе:** интеграции между сервисами. Если всё в одной БД и потеря уведомления не критична, это лишнее.
+## 22. Transactional outbox and events
+- **Symptom:** the order is in the database, but the `order.created` event was not sent (no email, the warehouse was not updated), or the other way round.
+- **Cause:** dual write: the database and the broker/queue are not atomic.
+- **Where to look:** an outbox table in the same transaction, relay (polling with `FOR UPDATE SKIP LOCKED` or CDC), deduplication in the consumer, event order.
+- **Patterns and trade-offs:** transactional outbox + idempotent consumer. At-least-once, delay, outbox cleanup.
+- **Reproduction and metric:** kill the api between commit and publish (fault injection), 1000 orders. Lost events >0 → 0; duplicates are processed without effect.
+- **Interview:** "How do you reliably write to the database and send a message?"
+- **At work:** integration between services. If everything is in one database and losing a notification is not critical, it is unnecessary.
 - **Prerequisites:** 07, 13.
-- **Ресурсы:** ✅ https://microservices.io/patterns/data/transactional-outbox.html · ✅ https://debezium.io/documentation/reference/transformations/outbox-event-router.html (official) · ✅ https://www.postgresql.org/docs/current/sql-select.html (official; `SKIP LOCKED` для queue-like таблиц)
+- **Resources:** ✅ https://microservices.io/patterns/data/transactional-outbox.html · ✅ https://debezium.io/documentation/reference/transformations/outbox-event-router.html (official) · ✅ https://www.postgresql.org/docs/current/sql-select.html (official; `SKIP LOCKED` for queue-like tables)
 
-## 23. Multi-step processes: saga и компенсации
-- **Симптом:** платёж прошёл, резерв склада упал: деньги списаны, заказа нет.
-- **Причина:** бизнес-операция охватывает несколько систем без общей транзакции.
-- **Куда смотреть:** state machine заказа, compensating actions, orchestration vs choreography, timeouts резерва, reconciliation.
-- **Паттерны и trade-off:** saga. Нет isolation и автоматического rollback; компенсации пишутся вручную.
-- **Воспроизведение и метрика:** inventory и payment mock с 20% отказов и рестартами. «Зависшие» и несогласованные заказы >0 → 0 через заданное время.
-- **Интервью:** «Оформление заказа через payment, inventory, delivery: как обеспечить согласованность?»
-- **На работе:** внешние платежи и микросервисы. В монолите с одной БД обычная транзакция лучше.
+## 23. Multi-step processes: saga and compensations
+- **Symptom:** the payment went through and the stock reservation failed: the money is charged, there is no order.
+- **Cause:** a business operation spans several systems without a common transaction.
+- **Where to look:** the order state machine, compensating actions, orchestration vs choreography, reservation timeouts, reconciliation.
+- **Patterns and trade-offs:** saga. There is no isolation and no automatic rollback; compensations are written by hand.
+- **Reproduction and metric:** inventory and payment mocks with 20% failures and restarts. "Stuck" and inconsistent orders >0 → 0 after a set time.
+- **Interview:** "Checkout goes through payment, inventory, delivery: how do you keep it consistent?"
+- **At work:** external payments and microservices. In a monolith with one database an ordinary transaction is better.
 - **Prerequisites:** 06, 21, 22.
-- **Ресурсы:** ✅ https://microservices.io/patterns/data/saga.html · ✅ https://learn.microsoft.com/en-us/azure/architecture/patterns/saga (official, Microsoft; compensations, orchestration vs choreography, отсутствие isolation) · ✅ https://docs.nestjs.com/reliability/workflows (official; `@nestjs/workflows`: durable шаги и `compensate` в обратном порядке; репозиторий под MIT: ✅ https://github.com/nestjs/workflows)
+- **Resources:** ✅ https://microservices.io/patterns/data/saga.html · ✅ https://learn.microsoft.com/en-us/azure/architecture/patterns/saga (official, Microsoft; compensations, orchestration vs choreography, lack of isolation) · ✅ https://docs.nestjs.com/reliability/workflows (official; `@nestjs/workflows`: durable steps and `compensate` in reverse order; the repository is under the MIT license: ✅ https://github.com/nestjs/workflows)
 
-## 24. Realtime: статус заказа (SSE / WebSocket)
-- **Симптом:** страница заказа опрашивает `GET /api/orders/:id` каждую секунду; после перехода на push часть клиентов не получает событий при нескольких инстансах.
-- **Причина:** polling тратит ресурсы; соединение живёт на одном инстансе, событие рождается на другом.
-- **Куда смотреть:** polling / long polling / SSE / WebSocket; backplane (Redis pub/sub at-most-once или Streams); reconnect и досылка пропущенного; лимит SSE без HTTP/2.
-- **Паттерны и trade-off:** pub/sub fan-out. Постоянные соединения усложняют scaling и deploy.
-- **Воспроизведение и метрика:** 5k открытых клиентов, 3 инстанса. RPS опроса тысячи → ~0; доставка <1 s, после reconnect потерь нет.
-- **Интервью:** «Как доставить обновления миллиону подключённых клиентов?» (чат, нотификации)
-- **На работе:** чаты, статусы, dashboards. Если обновление раз в минуту, polling проще и достаточен.
+## 24. Realtime: order status (SSE / WebSocket)
+- **Symptom:** the order page polls `GET /api/orders/:id` every second; after a move to push, some clients do not receive events when there are several instances.
+- **Cause:** polling wastes resources; the connection lives on one instance, the event is born on another.
+- **Where to look:** polling / long polling / SSE / WebSocket; backplane (Redis pub/sub at-most-once or Streams); reconnect and resending what was missed; the SSE limit without HTTP/2.
+- **Patterns and trade-offs:** pub/sub fan-out. Permanent connections complicate scaling and deploys.
+- **Reproduction and metric:** 5k open clients, 3 instances. Polling RPS of thousands → ~0; delivery in <1 s, no losses after a reconnect.
+- **Interview:** "How do you deliver updates to a million connected clients?" (chat, notifications)
+- **At work:** chats, statuses, dashboards. If updates come once a minute, polling is simpler and sufficient.
 - **Prerequisites:** 08, 22.
-- **Ресурсы:** ✅ https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events · ✅ https://redis.io/docs/latest/develop/use-cases/pub-sub/ (official) · ✅ https://docs.nestjs.com/http/server-sent-events (official)
+- **Resources:** ✅ https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events/Using_server-sent_events · ✅ https://redis.io/docs/latest/develop/use-cases/pub-sub/ (official) · ✅ https://docs.nestjs.com/http/server-sent-events (official)
 
 ## 25. Observability 2: distributed tracing, SLO, alerts
-- **Симптом:** заказ «иногда идёт 8 секунд», а путь api → queue → worker → payment по логам не собрать.
-- **Причина:** нет сквозного trace context и целей по надёжности.
-- **Куда смотреть:** OpenTelemetry traces, propagation через очередь, SLI/SLO, alerts по симптомам, sampling.
-- **Паттерны и trade-off:** tracing + SLO. Стоимость хранения, sampling теряет редкие случаи.
-- **Воспроизведение и метрика:** спрятать задержку в одном из шагов. Время поиска причины: «по логам долго» → виден виновный span; alert срабатывает при нарушении SLO.
-- **Интервью:** «Как вы узнаете, что система деградирует, раньше пользователей?»
-- **На работе:** несколько процессов/сервисов. Для одного монолита достаточно темы 01.
+- **Symptom:** an order "sometimes takes 8 seconds", but the path api → queue → worker → payment cannot be pieced together from the logs.
+- **Cause:** there is no end-to-end trace context and there are no reliability targets.
+- **Where to look:** OpenTelemetry traces, propagation through the queue, SLI/SLO, alerts on symptoms, sampling.
+- **Patterns and trade-offs:** tracing + SLO. Storage cost; sampling loses rare cases.
+- **Reproduction and metric:** hide a delay in one of the steps. Time to find the cause: "long, from the logs" → the guilty span is visible; the alert fires when the SLO is violated.
+- **Interview:** "How do you find out that the system is degrading before the users do?"
+- **At work:** several processes/services. For a single monolith topic 01 is enough.
 - **Prerequisites:** 01, 13, 22.
-- **Ресурсы:** ✅ https://opentelemetry.io/docs/languages/js/getting-started/nodejs/ (official) · ✅ https://sre.google/sre-book/table-of-contents/ (главы 4 SLO, 6 Monitoring, 10 Alerting)
+- **Resources:** ✅ https://opentelemetry.io/docs/languages/js/getting-started/nodejs/ (official) · ✅ https://sre.google/sre-book/table-of-contents/ (chapters 4 SLO, 6 Monitoring, 10 Alerting)
 
-## 26. Failover, availability и consistency (CAP)
-- **Симптом:** primary Postgres упал, весь сайт лежит, хотя replica есть.
-- **Причина:** PostgreSQL сам не обнаруживает отказ и не переключает клиентов; старый primary может вернуться и дать split-brain.
-- **Куда смотреть:** promote, RPO/RTO, sync vs async, fencing, переключение connection string / proxy, поведение при partition, что можно читать в degraded mode.
-- **Паттерны и trade-off:** leader-follower failover. Sync replication: меньше потерь, выше latency и риск остановки записей.
-- **Воспроизведение и метрика:** `docker kill` primary под нагрузкой, promote replica. RTO: ручные минуты → скрипт <60 s; посчитать потерянные подтверждённые заказы при async и sync.
-- **Интервью:** «Что выберете при network partition для склада и для каталога?»
-- **На работе:** требования по uptime. Самодельный auto-failover в production не писать: managed DB или готовый инструмент.
+## 26. Failover, availability and consistency (CAP)
+- **Symptom:** the Postgres primary is down and the whole site is down with it, although there is a replica.
+- **Cause:** PostgreSQL itself does not detect the failure and does not switch the clients over; the old primary can come back and cause a split-brain.
+- **Where to look:** promote, RPO/RTO, sync vs async, fencing, switching the connection string / proxy, behavior during a partition, what can be read in degraded mode.
+- **Patterns and trade-offs:** leader-follower failover. Sync replication: less loss, higher latency and a risk that writes stop.
+- **Reproduction and metric:** `docker kill` the primary under load, promote the replica. RTO: minutes by hand → a script in <60 s; count the lost confirmed orders with async and with sync.
+- **Interview:** "What do you choose during a network partition for stock, and what for the catalog?"
+- **At work:** uptime requirements. Do not write your own auto-failover for production: use a managed DB or a ready-made tool.
 - **Prerequisites:** 17, 21.
-- **Ресурсы:** ✅ https://www.postgresql.org/docs/current/warm-standby-failover.html (official) · ✅ https://github.com/donnemartin/system-design-primer
+- **Resources:** ✅ https://www.postgresql.org/docs/current/warm-standby-failover.html (official) · ✅ https://github.com/donnemartin/system-design-primer
 
 ---
 
-# Подготовка к интервью
+# Interview preparation
 
-## Классические задачи и что готовит к ним курс
+## Classic problems and what in the course prepares for them
 
-Выбраны задачи, которые повторяются в четырёх открытых списках: [HI] ✅ https://www.hellointerview.com/learn/system-design/in-a-hurry/problem-breakdowns · [DG] ✅ https://www.designgurus.io/blog/system-design-interview-questions-to-crack-your-next-faang-interview · [ED] ✅ https://www.educative.io/blog/system-design-interview-questions · [GFG] ✅ https://www.geeksforgeeks.org/most-commonly-asked-system-design-interview-problems-questions/amp/
+These are the problems that recur in four public lists: [HI] ✅ https://www.hellointerview.com/learn/system-design/in-a-hurry/problem-breakdowns · [DG] ✅ https://www.designgurus.io/blog/system-design-interview-questions-to-crack-your-next-faang-interview · [ED] ✅ https://www.educative.io/blog/system-design-interview-questions · [GFG] ✅ https://www.geeksforgeeks.org/most-commonly-asked-system-design-interview-problems-questions/amp/
 
-Это списки авторов подготовительных сайтов, а не статистика реальных интервью: частоту вопросов ни один из них цифрами не показывает. Колонки «темы» и «не покрывает» это оценка researcher.
+These are lists by the authors of interview preparation sites, not statistics of real interviews: none of them backs the frequency of questions with numbers. The "topics" and "does NOT cover" columns are the researcher's assessment.
 
-| Задача | В списках | Темы курса | Чего курс НЕ даёт для этой задачи |
+| Problem | In lists | Course topics | What the course does NOT cover for this problem |
 |---|---|---|---|
-| URL shortener | HI, DG, ED, GFG | 02, 09, 14, 20 | генерация коротких уникальных ID, выбор redirect-кодов, аналитика кликов |
-| News feed (Twitter / Facebook) | HI, DG, ED, GFG | 04, 09, 13, 16, 20 | fan-out on write vs on read, «проблема знаменитостей», ранжирование ленты |
-| Chat (WhatsApp / Messenger) | HI, DG, ED, GFG | 24, 22, 20, 08 | порядок и подтверждения доставки сообщений, presence, offline-доставка, групповые чаты, E2E-шифрование |
-| Rate limiter | HI, DG, ED, GFG | 14, 08, 21 | квоты между регионами, limiter как отдельный сервис |
-| File storage (Dropbox / Drive) | HI, DG, ED, GFG | 11, 13, 07 | chunked и resumable upload, синхронизация устройств, дедупликация, конфликты версий, права доступа |
-| Video streaming (YouTube / Netflix) | HI, DG, ED, GFG | 11, 13, 09 | transcoding, adaptive bitrate (HLS/DASH), настоящий многорегиональный CDN, рекомендации |
-| Ride sharing (Uber) | HI, DG, ED, GFG | 06, 24, 23 | геоиндексы (geohash, quadtree), поток координат, matching водителей |
-| Web crawler | HI, DG, ED, GFG | 13, 14, 07 | очередь URL с приоритетами, robots.txt и politeness, дедупликация контента, Bloom filter, DNS |
-| Payment system | HI, DG, ED, GFG | 07, 06, 22, 23 | ledger (двойная запись), сверка с банком, PCI DSS, антифрод |
-| Ticket booking (Ticketmaster) | HI, DG, GFG | 06, 07, 09, 14, 23 | временное удержание мест с истечением (в 23 только обзорно), виртуальная очередь на пиковых продажах |
-| Notification system | HI, DG, GFG | 13, 22, 07, 14 | каналы push / SMS / email, настройки и шаблоны пользователя, приоритеты, fan-out на миллионы |
-| Search autocomplete (typeahead) | DG, ED, GFG | 15, 09, 10 | trie и top-K по префиксам, сбор статистики запросов, бюджет latency на каждое нажатие |
+| URL shortener | HI, DG, ED, GFG | 02, 09, 14, 20 | generating short unique IDs, choosing redirect codes, click analytics |
+| News feed (Twitter / Facebook) | HI, DG, ED, GFG | 04, 09, 13, 16, 20 | fan-out on write vs on read, the "celebrity problem", feed ranking |
+| Chat (WhatsApp / Messenger) | HI, DG, ED, GFG | 24, 22, 20, 08 | message order and delivery receipts, presence, offline delivery, group chats, E2E encryption |
+| Rate limiter | HI, DG, ED, GFG | 14, 08, 21 | quotas across regions, the limiter as a separate service |
+| File storage (Dropbox / Drive) | HI, DG, ED, GFG | 11, 13, 07 | chunked and resumable upload, device sync, deduplication, version conflicts, access rights |
+| Video streaming (YouTube / Netflix) | HI, DG, ED, GFG | 11, 13, 09 | transcoding, adaptive bitrate (HLS/DASH), a real multi-region CDN, recommendations |
+| Ride sharing (Uber) | HI, DG, ED, GFG | 06, 24, 23 | geo indexes (geohash, quadtree), a stream of coordinates, driver matching |
+| Web crawler | HI, DG, ED, GFG | 13, 14, 07 | a URL queue with priorities, robots.txt and politeness, content deduplication, Bloom filter, DNS |
+| Payment system | HI, DG, ED, GFG | 07, 06, 22, 23 | ledger (double entry), reconciliation with the bank, PCI DSS, fraud prevention |
+| Ticket booking (Ticketmaster) | HI, DG, GFG | 06, 07, 09, 14, 23 | holding seats temporarily with an expiry (23 gives only an overview), a virtual waiting room for peak sales |
+| Notification system | HI, DG, GFG | 13, 22, 07, 14 | push / SMS / email channels, user preferences and templates, priorities, fan-out to millions |
+| Search autocomplete (typeahead) | DG, ED, GFG | 15, 09, 10 | trie and top-K by prefix, collecting query statistics, a latency budget per keystroke |
 
-Ещё один частый пункт во всех четырёх списках: distributed cache (ближе всего темы 09, 10, 20; курс не учит писать сам кеш: eviction, репликация узлов).
+One more item is common to all four lists: distributed cache (topics 09, 10, 20 come closest; the course does not teach how to write a cache yourself: eviction, node replication).
 
-## Порядок ответа на интервью
+## Order of the answer in an interview
 
-По Hello Interview (✅ https://www.hellointerview.com/learn/system-design/in-a-hurry/delivery); время это их ориентир.
+Based on Hello Interview (✅ https://www.hellointerview.com/learn/system-design/in-a-hurry/delivery); the times are their guideline.
 
-| Шаг | Время | Что делать |
+| Step | Time | What to do |
 |---|---|---|
-| 1. Requirements | ~5 мин | функциональные и нефункциональные требования, по возможности с числами |
-| Estimates | внутри 1 или по ходу | считать, только если результат влияет на решение; источник советует не делать расчёты ради расчётов |
-| 2. Data model (core entities) | ~2 мин | основные сущности, первый черновик |
-| 3. API | ~5 мин | контракт, по умолчанию REST |
-| (Data flow, по необходимости) | ~5 мин | последовательность обработки для pipeline-задач |
-| 4. High-level design | ~10-15 мин | компоненты и потоки данных |
-| 5. Deep dives | ~10 мин | нефункциональные требования, edge cases, узкие места (здесь SQL vs NoSQL, sharding, cache) |
+| 1. Requirements | ~5 min | functional and non-functional requirements, with numbers where possible |
+| Estimates | within 1 or along the way | calculate only if the result affects a decision; the source advises against calculations for their own sake |
+| 2. Data model (core entities) | ~2 min | the main entities, a first draft |
+| 3. API | ~5 min | the contract, REST by default |
+| (Data flow, if needed) | ~5 min | the processing sequence for pipeline problems |
+| 4. High-level design | ~10-15 min | components and data flows |
+| 5. Deep dives | ~10 min | non-functional requirements, edge cases, bottlenecks (SQL vs NoSQL, sharding and cache belong here) |
 
-## Back-of-envelope: пример на нашем магазине
+## Back-of-envelope: an example with our shop
 
-Все входные числа это **допущения для тренировки**, а не измерения. Арифметика проверена скриптом.
+All input numbers are **assumptions for practice**, not measurements. The arithmetic was checked with a script.
 
-**Допущения:** 1M зарегистрированных users; DAU 10%; 30 запросов на активного пользователя в день; пик = 5 × среднее; 10% DAU делают заказ в день; 3 позиции в заказе; строка `orders` 200 B, `order_items` 100 B; индексы и накладные расходы удваивают объём.
+**Assumptions:** 1M registered users; DAU 10%; 30 requests per active user per day; peak = 5 × average; 10% of DAU place an order per day; 3 items per order; an `orders` row is 200 B, an `order_items` row is 100 B; indexes and overhead double the volume.
 
-| Что | Расчёт | Результат |
+| What | Calculation | Result |
 |---|---|---|
 | DAU | 1M × 10% | 100k |
-| Запросы в день | 100k × 30 | 3M |
-| Средний RPS | 3M / 86 400 | ~35 |
-| Пиковый RPS | 35 × 5 | ~175 |
-| Заказы | 100k × 10% | 10k в день, ~0.12 в секунду в среднем (~0.6 в пике) |
-| За год | 10k × 365 | 3.65M orders, ~11M order_items |
-| Storage заказов за год | (3.65M × 200 B + 10.95M × 100 B) × 2 | ~3.7 GB (за 5 лет ~18 GB) |
+| Requests per day | 100k × 30 | 3M |
+| Average RPS | 3M / 86,400 | ~35 |
+| Peak RPS | 35 × 5 | ~175 |
+| Orders | 100k × 10% | 10k per day, ~0.12 per second on average (~0.6 at peak) |
+| Per year | 10k × 365 | 3.65M orders, ~11M order_items |
+| Order storage per year | (3.65M × 200 B + 10.95M × 100 B) × 2 | ~3.7 GB (~18 GB in 5 years) |
 | Users | 1M × 1 KB | ~1 GB |
-| Картинки (object storage) | 100k products × 3 × 200 KB | ~60 GB |
-| Cache каталога | 100k × 2 KB | ~200 MB весь каталог; горячие 20% ~40 MB (без накладных расходов Redis) |
-| Исходящий трафик API в пике | 175 RPS × 20 KB | ~3.5 MB/s |
+| Images (object storage) | 100k products × 3 × 200 KB | ~60 GB |
+| Catalog cache | 100k × 2 KB | ~200 MB for the whole catalog; the hot 20% ~40 MB (without Redis overhead) |
+| Outgoing API traffic at peak | 175 RPS × 20 KB | ~3.5 MB/s |
 
-**Выводы, которые стоит произнести:** записей очень мало, sharding не нужен; весь каталог помещается в Redis; одной базы PostgreSQL хватает по объёму на годы; картинки держим вне БД. Seed профиля S (5M orders) соответствует примерно 1.4 года такой истории. Нагрузки 500 RPS в лабах это намеренный stress выше расчётного пика.
+**Conclusions worth saying out loud:** there are very few writes, sharding is not needed; the whole catalog fits in Redis; one PostgreSQL database has enough capacity for years; images stay out of the database. The seed of profile S (5M orders) corresponds to about 1.4 years of such history. The 500 RPS loads in the labs are deliberate stress above the calculated peak.
 
 ---
 
-# Почему такой набор
+# Why this set
 
-- Все обязательные темы из задания есть. **Добавлены:** 01 (без baseline нельзя проверить остальное), 16 (scaling reads), 18 (нужна перед partitioning и на любой работе), 23 (multi-step processes), 24 (realtime), 26 (CAP/failover).
-- **Объединено:** stateless + load balancing (08); files + CDN + HTTP caching (11); hot keys внутри 10 и 20; consistent hashing внутри 20; backpressure и load shedding внутри 13 и 21.
-- Hello Interview выделяет patterns: realtime updates, contention, multi-step processes, scaling reads, scaling writes, large blobs, long-running tasks (✅ https://hellointerview.substack.com/p/the-7-must-know-patterns-for-system , ✅ https://hellointerview.com/learn/system-design/in-a-hurry/core-concepts). Они покрыты темами 24, 06, 23, 09/16/17, 20, 11, 13. System Design Primer (✅ первые 100k символов) даёт CDN, LB, replication, sharding, denormalization, cache, async, CAP.
-- **Не вошло:** микросервисы и service discovery, NoSQL как отдельная лаба (есть только обсуждение выбора в теме 20), Kubernetes, multi-region, DNS, security/auth как отдельные темы. Кандидаты в L5.
-- Поправка к примеру «база задыхается, индексы не помогают, нужны partitions»: partitioning решает не всякую такую ситуацию. Сначала понять, что именно упёрлось: чтения (09, 16, 17), записи (20) или размер/retention (19).
+- All required topics from the assignment are here. **Added:** 01 (without a baseline the rest cannot be verified), 16 (scaling reads), 18 (needed before partitioning and in any job), 23 (multi-step processes), 24 (realtime), 26 (CAP/failover).
+- **Merged:** stateless + load balancing (08); files + CDN + HTTP caching (11); hot keys within 10 and 20; consistent hashing within 20; backpressure and load shedding within 13 and 21.
+- Hello Interview highlights these patterns: realtime updates, contention, multi-step processes, scaling reads, scaling writes, large blobs, long-running tasks (✅ https://hellointerview.substack.com/p/the-7-must-know-patterns-for-system , ✅ https://hellointerview.com/learn/system-design/in-a-hurry/core-concepts). Topics 24, 06, 23, 09/16/17, 20, 11, 13 cover them. System Design Primer (✅ the first 100k characters) gives CDN, LB, replication, sharding, denormalization, cache, async, CAP.
+- **Not included:** microservices and service discovery, NoSQL as a separate lab (there is only a discussion of the choice in topic 20), Kubernetes, multi-region, DNS, security/auth as separate topics. Candidates for L5.
+- A correction to the example "the database is choking, indexes do not help, we need partitions": partitioning does not solve every situation of this kind. First find out what exactly has hit its limit: reads (09, 16, 17), writes (20) or size/retention (19).
 
-# Стек: NestJS или Express/Fastify
+# Stack: NestJS or Express/Fastify
 
-| Метрика | Express | NestJS | Fastify | Источник |
+| Metric | Express | NestJS | Fastify | Source |
 |---|---|---|---|---|
-| Stack Overflow 2025, все | 19.9% | 6.7% | 2.9% | ✅ https://survey.stackoverflow.co/2025/technology |
-| SO 2025, professional | 20.3% | 7.4% | 3.1% | там же |
-| SO 2026, все (n=10 281) | 15.6% | 5.8% | 3.5% | ✅ https://survey.stackoverflow.co/2026/technology/data/web-framework |
-| Вакансии, окно 90 дней 2026 | 1 266 («Express.js») | 2 710 | нет данных | ✅ https://getuhired.co/insights/tech/ |
-| Indeed, US (разные даты снимков) | 2 203 | 362 | 569 | ✅ https://www.indeed.com/q-express.js-jobs.html , https://www.indeed.com/q-Nestjs-jobs.html , https://www.indeed.com/q-Fastify-jobs.html |
-| npm weekly (без даты) | 205M | 24M | 25M | ✅ https://getcommit.dev/npm/express , https://getcommit.dev/npm/@nestjs%2Fcore , https://getcommit.dev/npm/fastify |
+| Stack Overflow 2025, all | 19.9% | 6.7% | 2.9% | ✅ https://survey.stackoverflow.co/2025/technology |
+| SO 2025, professional | 20.3% | 7.4% | 3.1% | same source |
+| SO 2026, all (n=10,281) | 15.6% | 5.8% | 3.5% | ✅ https://survey.stackoverflow.co/2026/technology/data/web-framework |
+| Job postings, 90-day window in 2026 | 1,266 ("Express.js") | 2,710 | no data | ✅ https://getuhired.co/insights/tech/ |
+| Indeed, US (snapshots from different dates) | 2,203 | 362 | 569 | ✅ https://www.indeed.com/q-express.js-jobs.html , https://www.indeed.com/q-Nestjs-jobs.html , https://www.indeed.com/q-Fastify-jobs.html |
+| npm weekly (no date) | 205M | 24M | 25M | ✅ https://getcommit.dev/npm/express , https://getcommit.dev/npm/@nestjs%2Fcore , https://getcommit.dev/npm/fastify |
 
-Данные противоречивы: Express лидирует по использованию и downloads (в том числе потому что это транзитивная зависимость, включая NestJS); по вакансиям getuhired и Indeed дают противоположную картину; другой источник показывает для `@nestjs/core` 10.2M на 2026-09-21 (✅ https://www.lurq.run/npm/@nestjs/core). Indeed-цифры ненадёжны (разные даты, нечёткое совпадение по «Express»). State of JS 2025 (✅ https://2025.stateofjs.com/en-US/libraries/back-end-frameworks/): по тексту Express остаётся лидером, NestJS растёт; проценты из страницы извлечь не удалось.
+The data is contradictory: Express leads in usage and downloads (partly because it is a transitive dependency, including of NestJS); on job postings getuhired and Indeed show opposite pictures; another source shows 10.2M for `@nestjs/core` on 2026-09-21 (✅ https://www.lurq.run/npm/@nestjs/core). The Indeed numbers are unreliable (different dates, fuzzy matching on "Express"). State of JS 2025 (✅ https://2025.stateofjs.com/en-US/libraries/back-end-frameworks/): according to the text, Express remains the leader and NestJS is growing; the percentages could not be extracted from the page.
 
-**Рекомендация:** NestJS на стандартном Express adapter: даёт структуру для растущего приложения и заметен в вакансиях, а база Express остаётся той же; но это не «самый популярный» Node framework.
+**Recommendation:** NestJS on the default Express adapter: it gives structure to a growing app and is visible in job postings, while the Express foundation stays the same; but it is not "the most popular" Node framework.
 
-# Next.js: есть ли свои уроки
+# Next.js: does it have lessons of its own
 
-Да, но одной темы (12) достаточно: server cache по умолчанию локален для инстанса, нужны shared cache handler и согласованная invalidation по тегам, общий encryption key для Server Actions, защита от version skew при rolling deploy, отключение buffering на proxy для streaming (✅ https://nextjs.org/docs/app/guides/self-hosting), плюс выбор static / cached / streaming в модели Cache Components (✅ https://nextjs.org/docs/app/getting-started/caching). По SO 2026 Next.js использует 20.6% респондентов.
+Yes, but one topic (12) is enough: by default the server cache is local to the instance, so you need a shared cache handler and coordinated invalidation by tags, a common encryption key for Server Actions, protection from version skew during a rolling deploy, buffering turned off on the proxy for streaming (✅ https://nextjs.org/docs/app/guides/self-hosting), plus the choice of static / cached / streaming in the Cache Components model (✅ https://nextjs.org/docs/app/getting-started/caching). According to SO 2026, 20.6% of respondents use Next.js.

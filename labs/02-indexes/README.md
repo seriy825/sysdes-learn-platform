@@ -1,184 +1,186 @@
-# 02. Индексы и планы запросов
+# 02. Indexes and query plans
 
-## Симптом
+## Symptom
 
-Запрос `GET /api/users/orders` работает долго. Он возвращает всего 20 последних заказов, но на полном профиле данных (5 млн заказов, 15 млн позиций) мы измерили:
+`GET /api/users/orders` takes a long time. It returns only the 20 latest orders, but on the full data profile (5 million orders, 15 million order items) we measured:
 
-| | Обычный пользователь (12 заказов) | Тяжёлый (60 000 заказов) |
+| | Ordinary user (12 orders) | Heavy user (60,000 orders) |
 |---|---|---|
-| один запрос, медиана | 699 мс | 711 мс |
-| p95, 5 VU смешанной нагрузки | 4241 мс (случайные пользователи) | 4273 мс |
+| one request, median | 699 ms | 711 ms |
+| p95, 5 VUs of mixed load | 4241 ms (random users) | 4273 ms |
 
-Условия: лимит БД 2 CPU и 2 ГБ, API 1 CPU, машина с 4 CPU. У вас числа будут другими, порядок похожим. Обратите внимание: пользователь с 12 заказами ждёт столько же, сколько пользователь с 60 000.
+Conditions: database limited to 2 CPU and 2 GB, API to 1 CPU, a machine with 4 CPU. Your numbers will differ but should be of a similar order. Notice that a user with 12 orders waits as long as a user with 60,000.
 
-В коде запроса нет ни N+1, ни искусственных задержек: не больше трёх SQL-запросов (проверка пользователя, заказы, их товары). Настройки планировщика PostgreSQL стандартные.
+The request code has no N+1 and no artificial delays: it runs at most three SQL queries (user check, orders, their products). The PostgreSQL planner settings are the defaults.
 
-## Запуск
+## Getting started
 
 ```bash
 cd labs/02-indexes
 make up
-make seed      # профиль full, у нас 2,5 минуты
+make seed      # profile full, 2.5 minutes on our machine
 ```
 
-Все команды ниже выполняйте в этой папке. Если вы пришли из урока 01, приложение уже запущено.
+Run all the commands below in this folder. If you come from lesson 01, the app is already running.
 
-## Задача
+## Task
 
-Ускорьте `GET /api/users/orders` для всех пользователей, не меняя API. Решение оформите миграцией:
+Make `GET /api/users/orders` fast for all users without changing the API. Write your solution as a migration:
 
 ```bash
-make migration NAME=SpeedUpOrders   # создаст файл в api/src/migrations
-make migrate                        # применит
-make migrate-down                   # откатит последнюю
-make start                          # вернёт начало урока: схему и данные
+make migration NAME=SpeedUpOrders   # creates a file in api/src/migrations
+make migrate                        # applies it
+make migrate-down                   # reverts the last one
+make start                          # returns to the start of the lesson: schema and data
 ```
 
-В методе `up` выполните SQL через `await queryRunner.query('...')`, в `down` напишите обратное действие. Уже применённую миграцию не правьте: сначала откатите, потом меняйте. Схему меняют только `make migrate`, `make up` и `make solution`: остальные команды новые миграции не применяют.
+In the `up` method, run SQL with `await queryRunner.query('...')`; in `down`, write the opposite action. Do not edit a migration that is already applied: revert it first, then change it. Only `make migrate`, `make up` and `make solution` change the schema: the other commands do not apply new migrations.
 
-## Критерии приёмки
+## Acceptance criteria
 
-`make check` проверяет поведение, а не имена индексов:
+`make check` tests the behavior, not the names of the indexes:
 
-- `orders` и `order_items` не читаются целиком ни для обычного, ни для тяжёлого пользователя;
-- ради 20 заказов тяжёлого пользователя база читает не больше 2000 страниц по 8 КБ, с фильтром по статусу `cancelled` и без него;
-- p95 до 200 мс при 10 параллельных запросах, отдельно для случайных и для тяжёлого пользователя;
-- создание заказа по-прежнему работает.
+- `orders` and `order_items` are not read in full, neither for the ordinary user nor for the heavy one;
+- to get 20 orders of the heavy user, the database reads no more than 2000 pages of 8 KB, both with a filter by status `cancelled` and without it;
+- p95 is at most 200 ms with 10 parallel requests, separately for random users and for the heavy user;
+- creating an order still works.
 
-В конце проверка покажет, сколько места заняли ваши индексы. Подумайте, стоят ли они того.
+At the end, the check shows how much space your indexes take. Think about whether they are worth it.
 
-## С чего начать
+## Where to start
 
 ```bash
-make explain USER_ID=2    # обычный
-make explain USER_ID=1    # тяжёлый
+make explain USER_ID=2    # ordinary
+make explain USER_ID=1    # heavy
 make explain USER_ID=1 STATUS=cancelled
 ```
 
-План читают изнутри наружу. Смотрите на тип узла (`Seq Scan`, `Index Scan`, `Bitmap Heap Scan`, `Sort`), на `rows` и `Rows Removed by Filter`, на `Buffers`: сколько страниц по 8 КБ пришлось прочитать.
+Read a plan from the inside out. Look at the node type (`Seq Scan`, `Index Scan`, `Bitmap Heap Scan`, `Sort`), at `rows` and `Rows Removed by Filter`, and at `Buffers`: how many 8 KB pages had to be read.
+
+## Hints
 
 <details>
-<summary>Подсказка 1: куда смотреть</summary>
+<summary>Hint 1: where to look</summary>
 
-Сравните, сколько строк база прочитала и сколько вернула. Посмотрите на оба запроса, а не только на первый: сколько времени занимает каждый?
+Compare how many rows the database read and how many it returned. Look at both queries, not only at the first one: how much time does each take?
 
 </details>
 
 <details>
-<summary>Подсказка 2: в чём причина</summary>
+<summary>Hint 2: what the cause is</summary>
 
-В обоих планах есть `Parallel Seq Scan`: таблица читается целиком, почти все строки отбрасываются. Выполните в `make psql` команды `\d orders` и `\d order_items` и посмотрите, какие индексы есть. Помогают ли они условиям в `WHERE`?
+Both plans contain a `Parallel Seq Scan`: the table is read in full and almost all rows are thrown away. In `make psql`, run `\d orders` and `\d order_items` and see which indexes exist. Do they help with the conditions in `WHERE`?
 
-PostgreSQL сам создаёт индекс для `PRIMARY KEY` и `UNIQUE`. А для `REFERENCES`?
-
-</details>
-
-<details>
-<summary>Подсказка 3: стало быстрее, но проверка не проходит</summary>
-
-Если `Seq Scan` остался в одном из планов, исправлена только половина. Проблемных мест два, в разных таблицах.
-
-Если `Seq Scan` нет, но тяжёлый пользователь не проходит, найдите в его плане узел `Sort`. Сколько строк в него входит, а сколько нужно ответу?
+PostgreSQL creates an index for `PRIMARY KEY` and `UNIQUE` by itself. And for `REFERENCES`?
 
 </details>
 
 <details>
-<summary>Подсказка 4: как избавиться от сортировки</summary>
+<summary>Hint 3: it is faster, but the check does not pass</summary>
 
-B-tree хранит записи упорядоченными. Индекс из нескольких колонок упорядочен по первой, внутри неё по второй и так далее. Запрос фильтрует по равенству одной колонки и сортирует по другим. В каком порядке их поставить, чтобы нужные 20 строк лежали в индексе рядом?
+If one of the plans still has a `Seq Scan`, only half is fixed. There are two problem spots, in different tables.
 
-</details>
-
-## О чём подумать после
-
-<details>
-<summary>Открыть, когда проверка пройдена: здесь есть ответы</summary>
-
-1. **Порядок колонок.** Поменяйте колонки местами и посмотрите план. Почему он изменился?
-2. **Индексы на foreign key.** Где ещё в этой схеме есть FK без индекса? Какой запрос от этого пострадал бы? Нужен ли этот индекс сейчас?
-3. **Цена записи.** На одном и том же томе мы дважды создавали и удаляли индексы из готового решения и каждый раз трижды вставляли по 200 тыс. строк. В `orders`: 3,7 с без индексов (медиана шести вставок), 6,0-6,1 с сразу после их создания и 4,5 с при повторе. В `order_items`: 6,7 с, 8,9-9,9 с и 7,3 с. Почему первая вставка дороже, мы не измеряли. Вероятная причина: страницы свежего индекса почти полны, и их приходится делить.
-4. **Фильтр по статусу.** Что будет, если у пользователя 60 000 заказов и ни одного с нужным статусом? Сколько строк прочитает база?
-5. **Partial и covering индексы.** Partial index хранит только строки, подходящие под условие, например `WHERE status = 'new'`. Он меньше и дешевле при записи, но помогает лишь запросам с этим условием. Covering index добавляет через `INCLUDE` колонки, которые нужны ответу. Тогда возможен `Index Only Scan` без чтения таблицы, но индекс растёт. Начинайте с обычного индекса и переходите к этим, когда замер показывает пользу.
+If there is no `Seq Scan` but the heavy user does not pass, find the `Sort` node in that user's plan. How many rows go into it, and how many does the response need?
 
 </details>
 
-### Что показали наши замеры
+<details>
+<summary>Hint 4: how to get rid of the sort</summary>
+
+A B-tree stores its entries in order. An index on several columns is ordered by the first one, within it by the second one, and so on. The query filters by equality on one column and sorts by others. In what order should you put them so that the 20 rows you need are next to each other in the index?
+
+</details>
+
+## What to think about next
 
 <details>
-<summary>Открыть после своей попытки: сравнение вариантов</summary>
+<summary>Open when the check has passed: there are answers here</summary>
 
-Медиана одного запроса, 15 повторов. p95 измерен `make check`: 10 параллельных запросов.
+1. **Column order.** Swap the columns and look at the plan. Why did it change?
+2. **Indexes on foreign keys.** Where else does this schema have an FK without an index? Which query would suffer from that? Is this index needed now?
+3. **The price of writes.** On the same volume we created and dropped the indexes from the solution twice, and each time inserted 200 thousand rows three times. In `orders`: 3.7 s without indexes (median of six inserts), 6.0-6.1 s right after creating them and 4.5 s on repeats. In `order_items`: 6.7 s, 8.9-9.9 s and 7.3 s. We did not measure why the first insert is more expensive. The likely cause: the pages of a fresh index are almost full and have to be split.
+4. **Filter by status.** What happens if a user has 60,000 orders and none with the requested status? How many rows will the database read?
+5. **Partial and covering indexes.** A partial index stores only the rows that match a condition, for example `WHERE status = 'new'`. It is smaller and cheaper to write, but it helps only queries with that condition. A covering index uses `INCLUDE` to add the columns the response needs. This makes an `Index Only Scan` possible, without reading the table, but the index grows. Start with a regular index and move to these when a measurement shows a benefit.
 
-| Что исправлено | Обычный, мс | Тяжёлый, мс | p95 случайные, мс | p95 тяжёлый, мс |
+</details>
+
+## Measurements
+
+<details>
+<summary>Open after your own attempt: a comparison of the variants</summary>
+
+Median of one request, 15 repeats. p95 was measured with `make check`: 10 parallel requests.
+
+| What is fixed | Ordinary, ms | Heavy, ms | p95 random, ms | p95 heavy, ms |
 |---|---|---|---|---|
-| ничего | 699 | 711 | 11 800 | 11 067 |
-| только `orders` | 513 | 519 | 9 069 | 7 206 |
-| только `order_items` | 186 | 170 | 2 097 | 2 012 |
-| `order_items` и простой индекс `orders(user_id)` | 5,7 | 64 | 35 | 489 |
-| оба места, порядок колонок учтён | 4,6 | 4,8 | 36 | 44 |
+| nothing | 699 | 711 | 11,800 | 11,067 |
+| only `orders` | 513 | 519 | 9,069 | 7,206 |
+| only `order_items` | 186 | 170 | 2,097 | 2,012 |
+| `order_items` and a simple index `orders(user_id)` | 5.7 | 64 | 35 | 489 |
+| both spots, with the right column order | 4.6 | 4.8 | 36 | 44 |
 
-Простой индекс выглядит решением, пока не проверить тяжёлого пользователя. Поэтому тестируйте не только на «среднем» клиенте.
+The simple index looks like a solution until you check the heavy user. So do not test only with an "average" customer.
 
-После полного исправления p95 маршрута в `make load` снизился с 4241 до 6 мс.
-
-</details>
-
-## Вопросы для интервью
-
-<details>
-<summary>1. Какой индекс нужен для «моих последних заказов» и почему такой порядок колонок?</summary>
-
-Сначала колонка, которая сравнивается на равенство, затем колонки сортировки. Тогда записи одного пользователя лежат рядом и уже упорядочены: база читает первые N и останавливается. Если начать с даты, записи пользователя разбросаны по всему индексу.
+After the full fix, the p95 of the route in `make load` dropped from 4241 to 6 ms.
 
 </details>
 
-<details>
-<summary>2. Индекс создан, а PostgreSQL выбирает Seq Scan. Почему?</summary>
+## Interview questions
 
-Запрос возвращает большую долю таблицы, и последовательное чтение дешевле. Таблица маленькая. Статистика устарела, нужен `ANALYZE`. Условие не подходит индексу: функция над колонкой, другой тип, нет условия на первую колонку. Индекс в состоянии `INVALID`.
+<details>
+<summary>1. Which index does "my latest orders" need, and why this column order?</summary>
+
+First the column compared for equality, then the sort columns. The entries of one user are then next to each other and already in order: the database reads the first N and stops. If the index starts with the date, the entries of a user are scattered over the whole index.
 
 </details>
 
 <details>
-<summary>3. Создаёт ли PostgreSQL индекс на foreign key? Когда он нужен?</summary>
+<summary>2. The index exists, but PostgreSQL chooses a Seq Scan. Why?</summary>
 
-Нет, индекс есть только на той стороне, на которую ссылаются. На ссылающейся колонке он нужен, если по ней ищут или делают JOIN, а также если удаляют строки родительской таблицы: при каждом удалении база ищет ссылки на них.
-
-</details>
-
-<details>
-<summary>4. Чем платим за индекс?</summary>
-
-Каждый `INSERT` обновляет все индексы таблицы, `UPDATE` часто тоже. Индекс занимает диск и память, которая нужна для кеша. Больше работы у `VACUUM`, дольше восстановление из бэкапа.
+The query returns a large share of the table, and a sequential read is cheaper. The table is small. The statistics are out of date and you need `ANALYZE`. The condition does not fit the index: a function on the column, a different type, no condition on the first column. The index is `INVALID`.
 
 </details>
 
 <details>
-<summary>5. Как добавить индекс в production без остановки записи?</summary>
+<summary>3. Does PostgreSQL create an index on a foreign key? When is it needed?</summary>
 
-`CREATE INDEX CONCURRENTLY`. Обычный `CREATE INDEX` блокирует запись в таблицу на всё время построения. Вариант `CONCURRENTLY` работает дольше, не выполняется внутри транзакции, а при ошибке оставляет индекс `INVALID`, который нужно удалить. В TypeORM для такой миграции задают `transaction = false`.
+No, only the referenced side has an index. The referencing column needs one if you search or JOIN by it, and also if rows of the parent table are deleted: on every delete the database looks for references to them.
 
 </details>
 
-## На работе
+<details>
+<summary>4. What is the price of an index?</summary>
 
-- Начинайте с плана запроса на данных, похожих на production. На пустой тестовой базе проблема не видна.
-- Проверяйте самых крупных клиентов отдельно, у них другие планы.
-- После добавления сравните p95 и нагрузку на запись.
+Every `INSERT` updates all indexes of the table, and an `UPDATE` often does too. An index takes disk space, and memory that the cache needs. `VACUUM` has more work, and restoring from a backup takes longer.
 
-Когда индекс **не** нужен:
+</details>
 
-- таблица маленькая и целиком читается быстро;
-- условие отбирает большую часть строк;
-- в таблицу много пишут, а запрос редкий и может подождать;
-- уже есть индекс, который начинается с тех же колонок;
-- «на всякий случай», без запроса, которому он помогает.
+<details>
+<summary>5. How do you add an index in production without stopping writes?</summary>
 
-## Ресурсы
+`CREATE INDEX CONCURRENTLY`. A regular `CREATE INDEX` blocks writes to the table for the whole build. The `CONCURRENTLY` variant takes longer, does not run inside a transaction, and on an error leaves an `INVALID` index that you have to drop. In TypeORM, set `transaction = false` for such a migration.
 
-- [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html), документация PostgreSQL: порядок колонок и skip scan
-- [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), документация PostgreSQL: как читать план
-- [Partial Indexes](https://www.postgresql.org/docs/current/indexes-partial.html) и [Covering Indexes](https://www.postgresql.org/docs/current/indexes-index-only-scans.html), документация PostgreSQL
-- [Use The Index, Luke](https://use-the-index-luke.com/): книга об индексах для разработчиков
+</details>
 
-Готовое решение: [solution](solution/README.md), со спойлерами.
+## At work
+
+- Start with the query plan on data similar to production. The problem is not visible on an empty test database.
+- Check the largest customers separately: they get different plans.
+- After adding an index, compare the p95 and the write load.
+
+When an index is **not** needed:
+
+- the table is small and fast to read in full;
+- the condition selects most of the rows;
+- the table is written to a lot, while the query is rare and can wait;
+- there is already an index that starts with the same columns;
+- "just in case", without a query that it helps.
+
+## Resources
+
+- [Multicolumn Indexes](https://www.postgresql.org/docs/current/indexes-multicolumn.html), PostgreSQL documentation: column order and skip scan
+- [Using EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), PostgreSQL documentation: how to read a plan
+- [Partial Indexes](https://www.postgresql.org/docs/current/indexes-partial.html) and [Covering Indexes](https://www.postgresql.org/docs/current/indexes-index-only-scans.html), PostgreSQL documentation
+- [Use The Index, Luke](https://use-the-index-luke.com/): a book about indexes for developers
+
+Ready solution, with spoilers: [solution](solution/README.md).

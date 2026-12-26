@@ -1,34 +1,34 @@
-# ⚠️ Спойлер: готовое решение урока 02
+# ⚠️ Spoiler: the solution of lesson 02
 
-Сначала попробуйте сами: в README урока четыре подсказки.
+Try it yourself first: the lesson README has four hints.
 
-Если вы уже применили свои миграции, откатите их через `make migrate-down` и уберите их файлы или выполните `make start`. Иначе индексы продублируются.
+If you have already applied your own migrations, revert them with `make migrate-down` and remove their files, or run `make start`. Otherwise the indexes will be duplicated.
 
 ```bash
-make solution          # наложит solution.patch на код урока и применит миграцию
+make solution          # applies solution.patch to the lesson code and runs the migration
 make check
-make solution-revert   # откатит миграцию и вернёт файлы
+make solution-revert   # reverts the migration and restores the files
 ```
 
 <details>
-<summary>Разбор</summary>
+<summary>Explanation</summary>
 
 ```sql
 CREATE INDEX ON orders (user_id, created_at DESC, id DESC);
 CREATE INDEX ON order_items (order_id);
 ```
 
-**orders.** `user_id` сравнивается на равенство, поэтому стоит первым. Дальше колонки из `ORDER BY` в том же порядке. База находит начало записей пользователя, читает 20 подряд и останавливается. Узла `Sort` в плане нет.
+**orders.** `user_id` is compared for equality, so it comes first. Then the columns from `ORDER BY` in the same order. The database finds where the user's entries begin, reads 20 in a row and stops. There is no `Sort` node in the plan.
 
-**order_items.** Товары ищутся по `order_id`. Это foreign key, индекс на него PostgreSQL не создаёт.
+**order_items.** The items are looked up by `order_id`. It is a foreign key, and PostgreSQL does not create an index on it.
 
-Размер: 193 МБ и 210 МБ при таблицах на 1226 МБ. Построение заняло около 7 секунд, и всё это время запись в таблицу, для которой строится индекс, ждёт. На работающем сервисе используйте `CREATE INDEX CONCURRENTLY`.
+Size: 193 MB and 210 MB, with tables of 1226 MB. The build took about 7 seconds, and during all that time writes to the table being indexed wait. On a live service, use `CREATE INDEX CONCURRENTLY`.
 
-**Другие верные варианты**
+**Other correct variants**
 
-- `orders (user_id, created_at)`: 150 МБ вместо 193. B-tree читается в обе стороны, поэтому `DESC` не обязателен. Заказы с одинаковым временем база досортирует сама (`Incremental Sort`). Проверку проходит.
-- `order_items (order_id, product_id) INCLUDE (quantity, unit_price_cents)`: проверку проходит, но занимает 580 МБ вместо 210 и заметно быстрее в нашем замере не стал.
+- `orders (user_id, created_at)`: 150 MB instead of 193. A B-tree can be read in both directions, so `DESC` is not required. The database sorts orders with the same time itself (`Incremental Sort`). It passes the check.
+- `order_items (order_id, product_id) INCLUDE (quantity, unit_price_cents)`: it passes the check, but takes 580 MB instead of 210 and was not noticeably faster in our measurement.
 
-**Почему мало `orders (user_id)`.** Для пользователя с 60 000 заказов база читает и сортирует все 60 000 строк ради двадцати.
+**Why `orders (user_id)` is not enough.** For a user with 60,000 orders the database reads and sorts all 60,000 rows to get twenty.
 
 </details>
