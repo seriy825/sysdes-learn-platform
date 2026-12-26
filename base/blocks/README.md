@@ -46,6 +46,7 @@ What nginx does with a request:
 
 - **WebSocket** upgrades pass through. A connection without data from the API for 60 s is closed, so let the server ping more often than that.
 - **Bodies** up to 10 MB are accepted, larger ones get 413. The API has its own limit: 100 kB for JSON, the default of Express.
+- **Bodies through `web`**, with or without this block, are cut at about 10 MB without an error: the API gets a shorter body with a matching `Content-Length`, and only the log of `web` has a warning. This is the default of the Next.js proxy, so an upload lesson must raise `experimental.proxyClientMaxBodySize` in `next.config.ts` of its own `web/` or send the files past `web`.
 - **Responses** are buffered: nginx may hold a part back until it has more. For a stream, for example Server-Sent Events, send the response header `X-Accel-Buffering: no`; it switches buffering off for this response only. If the stream goes through `web`, add `Cache-Control: no-cache, no-transform`, otherwise the compression of Next.js holds it back.
 - **A failed replica**: GET is repeated on another one, a POST that was already sent is not and ends in 502. A GET can still get 502 if the list of replicas changes during its retry, which is rare. After 3 failures within 1 s a replica gets no requests for 1 s.
 
