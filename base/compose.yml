@@ -1,0 +1,181 @@
+# The healthy shop. Lessons reuse these services through `extends`.
+name: sysdes-base
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+x-api-image: &api-image
+  image: ${COMPOSE_PROJECT_NAME}-api
+  build: ./api
+  # A leftover image may hold migrations that were reverted and deleted since, so never reuse it.
+  pull_policy: build
+  init: true
+  logging: *logging
+
+x-db-env: &db-env
+  DB_HOST: db
+  DB_PORT: 5432
+  DB_NAME: ${POSTGRES_DB:-shop}
+  DB_USER: ${POSTGRES_USER:-shop}
+  DB_PASSWORD: ${POSTGRES_PASSWORD:?Скопируйте .env.example в .env}
+
+services:
+  db:
+    image: postgres:18.7-alpine3.24
+    command:
+      - postgres
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - shared_buffers=512MB
+      - -c
+      - max_wal_size=2GB
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-shop}
+      POSTGRES_USER: ${POSTGRES_USER:-shop}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Скопируйте .env.example в .env}
+      # Defaults for psql inside the container.
+      PGDATABASE: ${POSTGRES_DB:-shop}
+      PGUSER: ${POSTGRES_USER:-shop}
+      SEED_PROFILE: full
+    cpus: ${DB_CPUS:-2}
+    mem_limit: ${DB_MEMORY:-2g}
+    # Parallel queries exchange data through /dev/shm, 64 MB by default in Docker.
+    shm_size: 256m
+    ports:
+      - 127.0.0.1:${DB_PORT:-15432}:5432
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./db:/sql:ro
+    healthcheck:
+      # TCP on purpose: during initialisation PostgreSQL answers only on the socket.
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -q']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging: *logging
+
+  migrate:
+    <<: *api-image
+    command: ['node', 'node_modules/typeorm/cli.js', 'migration:run', '-d', 'dist/database/data-source.js']
+    environment:
+      <<: *db-env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: 'no'
+
+  api:
+    <<: *api-image
+    environment:
+      <<: *db-env
+      PORT: 3000
+      METRICS_PORT: 9464
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    cpus: ${API_CPUS:-1}
+    mem_limit: ${API_MEMORY:-512m}
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/api/health']
+      interval: 10s
+      timeout: 10s
+      retries: 6
+      start_period: 30s
+      start_interval: 1s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  web:
+    image: ${COMPOSE_PROJECT_NAME}-web
+    build: ./web
+    pull_policy: build
+    init: true
+    environment:
+      API_URL: http://api:3000
+    ports:
+      - ${WEB_PORT:-3000}:3000
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/healthz']
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+      start_interval: 1s
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging: *logging
+
+  # One-off commands on the API image: plans, reverts and checks. This service and k6 have no
+  # depends_on: starting them must never run migrate as a dependency.
+  tools:
+    <<: *api-image
+    profiles: [tools]
+    environment:
+      <<: *db-env
+      API_URL: http://api:3000
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [load]
+    command: ['run', '--quiet', '/load/mixed.js']
+    environment:
+      BASE_URL: http://api:3000
+      VUS: ${VUS:-5}
+      DURATION: ${DURATION:-60s}
+      USERS: ${USERS:-1000000}
+      K6_NO_USAGE_REPORT: 'true'
+    cpus: 1
+    volumes:
+      - ./load:/load:ro
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    profiles: [observability]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - 127.0.0.1:${PROMETHEUS_PORT:-9090}:9090
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    profiles: [observability]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Скопируйте .env.example в .env}
+      GF_ANALYTICS_REPORTING_ENABLED: 'false'
+      GF_ANALYTICS_CHECK_FOR_UPDATES: 'false'
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/api.json
+    ports:
+      - 127.0.0.1:${GRAFANA_PORT:-3001}:3000
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:
