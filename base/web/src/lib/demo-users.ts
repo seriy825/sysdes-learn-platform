@@ -1,8 +1,8 @@
 /** Reserved by the seed: the same people exist in every seed profile. */
 export const DEMO_USERS = [
-  { id: 2, label: 'Обычный' },
-  { id: 1, label: 'Много заказов' },
-  { id: 3, label: 'Без заказов' },
+  { id: 2, label: 'Ordinary' },
+  { id: 1, label: 'Many orders' },
+  { id: 3, label: 'No orders' },
 ] as const;
 
 export type DemoUserId = (typeof DEMO_USERS)[number]['id'];

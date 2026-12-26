@@ -19,7 +19,7 @@ export function BuyForm({ productId, stock }: { productId: number; stock: number
   const [state, setState] = useState<State>({ kind: 'idle' });
 
   if (stock === 0 && state.kind !== 'done') {
-    return <p className="notice">Товар закончился.</p>;
+    return <p className="notice">Out of stock.</p>;
   }
 
   const submit = async (event: FormEvent) => {
@@ -39,7 +39,7 @@ export function BuyForm({ productId, stock }: { productId: number; stock: number
       }
       router.refresh();
     } catch {
-      setState({ kind: 'failed', message: 'Нет связи с сервером. Попробуйте ещё раз.' });
+      setState({ kind: 'failed', message: 'Cannot reach the server. Try again.' });
     }
   };
 
@@ -47,7 +47,7 @@ export function BuyForm({ productId, stock }: { productId: number; stock: number
     <form className="buy" onSubmit={submit}>
       <div className="buy-row">
         <label>
-          <span>Количество</span>
+          <span>Quantity</span>
           <input
             type="number"
             inputMode="numeric"
@@ -59,13 +59,13 @@ export function BuyForm({ productId, stock }: { productId: number; stock: number
           />
         </label>
         <button className="button" disabled={state.kind === 'sending'}>
-          {state.kind === 'sending' ? 'Оформляем…' : 'Купить'}
+          {state.kind === 'sending' ? 'Placing order…' : 'Buy'}
         </button>
       </div>
       <div aria-live="polite">
         {state.kind === 'done' && (
           <p className="notice notice-ok">
-            Заказ №{state.orderId} оформлен. <Link href="/orders">Открыть мои заказы</Link>
+            Order #{state.orderId} placed. <Link href="/orders">Open my orders</Link>
           </p>
         )}
         {state.kind === 'failed' && <p className="notice notice-error">{state.message}</p>}
@@ -79,10 +79,10 @@ async function failureMessage(response: Response): Promise<string> {
     const body = (await response.json().catch(() => null)) as {
       items?: { available: number }[];
     } | null;
-    return `Столько нет на складе. Сейчас доступно: ${body?.items?.[0]?.available ?? 0} шт.`;
+    return `Not enough in stock. Available now: ${body?.items?.[0]?.available ?? 0}.`;
   }
   if (response.status === 404) {
-    return 'Пользователь или товар не найден. Возможно, база ещё не заполнена.';
+    return 'User or product not found. The database may not be filled yet.';
   }
-  return `Не удалось оформить заказ (код ${response.status}).`;
+  return `The order could not be placed (code ${response.status}).`;
 }

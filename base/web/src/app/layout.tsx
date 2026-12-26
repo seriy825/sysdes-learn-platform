@@ -7,24 +7,24 @@ import { DEMO_USER_COOKIE, parseDemoUser } from '@/lib/demo-users';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: { default: 'Лавка', template: '%s · Лавка' },
-  description: 'Учебный магазин для практики system design',
+  title: { default: 'Corner Shop', template: '%s · Corner Shop' },
+  description: 'A training shop for system design practice',
 };
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const userId = parseDemoUser((await cookies()).get(DEMO_USER_COOKIE)?.value);
   return (
-    <html lang="ru">
+    <html lang="en">
       <body>
         <CurrentUserProvider initialUserId={userId}>
           <header className="header">
             <div className="header-inner">
               <Link className="brand" href="/">
-                Лавка
+                Corner Shop
               </Link>
               <nav>
-                <Link href="/">Каталог</Link>
-                <Link href="/orders">Мои заказы</Link>
+                <Link href="/">Catalog</Link>
+                <Link href="/orders">My orders</Link>
               </nav>
               <UserSwitcher />
             </div>

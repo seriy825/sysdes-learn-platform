@@ -15,14 +15,14 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
   if (result.items.length === 0) {
     return (
       <div className="empty">
-        <h1>{result.page === 1 ? 'Каталог пока пуст' : 'Здесь товаров уже нет'}</h1>
+        <h1>{result.page === 1 ? 'The catalog is empty' : 'No more products here'}</h1>
         {result.page === 1 ? (
           <p>
-            Заполните базу командой <code>make seed</code> и обновите страницу.
+            Run <code>make seed</code> to fill the database, then reload the page.
           </p>
         ) : (
           <Link className="button" href="/">
-            В начало каталога
+            Back to the start
           </Link>
         )}
       </div>
@@ -31,7 +31,7 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
 
   return (
     <>
-      <h1>Каталог</h1>
+      <h1>Catalog</h1>
       <ul className="grid">
         {result.items.map((product) => (
           <li key={product.id}>
@@ -43,10 +43,10 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
           </li>
         ))}
       </ul>
-      <nav className="pager" aria-label="Страницы каталога">
-        {result.page > 1 ? <Link href={`/?page=${result.page - 1}`}>← Назад</Link> : <span />}
-        <span>Страница {result.page}</span>
-        {result.hasNext ? <Link href={`/?page=${result.page + 1}`}>Дальше →</Link> : <span />}
+      <nav className="pager" aria-label="Catalog pages">
+        {result.page > 1 ? <Link href={`/?page=${result.page - 1}`}>← Previous</Link> : <span />}
+        <span>Page {result.page}</span>
+        {result.hasNext ? <Link href={`/?page=${result.page + 1}`}>Next →</Link> : <span />}
       </nav>
     </>
   );

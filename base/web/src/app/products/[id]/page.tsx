@@ -13,7 +13,7 @@ const getProduct = cache((id: string) =>
 
 export async function generateMetadata({ params }: PageProps<'/products/[id]'>): Promise<Metadata> {
   const product = await getProduct((await params).id);
-  return { title: product?.name ?? 'Товар не найден' };
+  return { title: product?.name ?? 'Product not found' };
 }
 
 export default async function ProductDetailsPage({ params }: PageProps<'/products/[id]'>) {
@@ -27,7 +27,7 @@ export default async function ProductDetailsPage({ params }: PageProps<'/product
         <h1>{product.name}</h1>
         <p className="product-price">{formatMoney(product.priceCents)}</p>
         <p>{product.description}</p>
-        <p className="muted">На складе: {product.stock} шт.</p>
+        <p className="muted">In stock: {product.stock}</p>
         <BuyForm key={product.id} productId={product.id} stock={product.stock} />
       </div>
     </article>

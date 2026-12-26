@@ -33,7 +33,7 @@ export function UserSwitcher() {
   const { userId, selectUser } = useCurrentUser();
   return (
     <label className="switcher">
-      <span>Пользователь</span>
+      <span>User</span>
       <select value={userId} onChange={(event) => selectUser(parseDemoUser(event.target.value))}>
         {DEMO_USERS.map((user) => (
           <option key={user.id} value={user.id}>

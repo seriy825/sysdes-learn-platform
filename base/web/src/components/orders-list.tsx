@@ -7,15 +7,15 @@ import type { Order, OrderStatus } from '@/lib/types';
 import { useCurrentUser } from './current-user';
 
 const STATUS_LABELS: Record<OrderStatus, string> = {
-  new: 'Новый',
-  paid: 'Оплачен',
-  shipped: 'В пути',
-  delivered: 'Доставлен',
-  cancelled: 'Отменён',
+  new: 'New',
+  paid: 'Paid',
+  shipped: 'Shipped',
+  delivered: 'Delivered',
+  cancelled: 'Cancelled',
 };
 
 const FILTERS: { value: OrderStatus | ''; label: string }[] = [
-  { value: '', label: 'Все' },
+  { value: '', label: 'All' },
   ...(Object.entries(STATUS_LABELS) as [OrderStatus, string][]).map(([value, label]) => ({
     value,
     label,
@@ -30,7 +30,7 @@ export function OrdersList() {
   return (
     <>
       <fieldset className="filters">
-        <legend className="visually-hidden">Статус заказа</legend>
+        <legend className="visually-hidden">Order status</legend>
         {FILTERS.map(({ value, label }) => (
           <label key={value}>
             <input
@@ -83,8 +83,8 @@ function OrdersResult({
         if (!response.ok) {
           const message =
             response.status === 404
-              ? 'Такого пользователя нет в базе. Скорее всего, она ещё не заполнена.'
-              : `Сервер ответил ошибкой (код ${response.status}).`;
+              ? 'This user does not exist. Most likely the database is not filled yet.'
+              : `The server returned an error (code ${response.status}).`;
           setState({ kind: 'failed', message, elapsed: elapsed() });
           return;
         }
@@ -92,7 +92,7 @@ function OrdersResult({
         setState({ kind: 'loaded', orders: items, elapsed: elapsed() });
       } catch {
         if (!controller.signal.aborted) {
-          setState({ kind: 'failed', message: 'Нет связи с сервером.', elapsed: elapsed() });
+          setState({ kind: 'failed', message: 'Cannot reach the server.', elapsed: elapsed() });
         }
       }
     };
@@ -104,26 +104,26 @@ function OrdersResult({
     <section aria-busy={state.kind === 'loading'}>
       <div className="timing" aria-live="polite">
         <span>
-          Ответ API:{' '}
-          <strong>{state.kind === 'loading' ? 'ждём…' : formatDuration(state.elapsed)}</strong>
+          API response:{' '}
+          <strong>{state.kind === 'loading' ? 'waiting…' : formatDuration(state.elapsed)}</strong>
         </span>
         <button className="link-button" onClick={onReload} disabled={state.kind === 'loading'}>
-          Обновить
+          Reload
         </button>
       </div>
       {state.kind === 'loading' && <OrdersSkeleton />}
       {state.kind === 'failed' && (
         <div className="empty">
-          <h2>Заказы не загрузились</h2>
+          <h2>The orders could not be loaded</h2>
           <p>{state.message}</p>
         </div>
       )}
       {state.kind === 'loaded' && state.orders.length === 0 && (
         <div className="empty">
-          <h2>Заказов нет</h2>
-          <p>{status ? 'Попробуйте другой статус.' : 'Выберите что-нибудь в каталоге.'}</p>
+          <h2>No orders</h2>
+          <p>{status ? 'Try another status.' : 'Choose something in the catalog.'}</p>
           <Link className="button" href="/">
-            Перейти в каталог
+            Go to the catalog
           </Link>
         </div>
       )}
@@ -143,7 +143,7 @@ function OrderCard({ order }: { order: Order }) {
     <li className="order">
       <div className="order-head">
         <div>
-          <h2>Заказ №{order.id}</h2>
+          <h2>Order #{order.id}</h2>
           <time dateTime={order.createdAt}>{formatDate(order.createdAt)}</time>
         </div>
         <span className="status" data-status={order.status}>
@@ -161,7 +161,7 @@ function OrderCard({ order }: { order: Order }) {
         ))}
       </ul>
       <p className="order-total">
-        Итого <strong>{formatMoney(order.totalCents)}</strong>
+        Total <strong>{formatMoney(order.totalCents)}</strong>
       </p>
     </li>
   );
@@ -169,7 +169,7 @@ function OrderCard({ order }: { order: Order }) {
 
 function OrdersSkeleton() {
   return (
-    <div className="orders" role="status" aria-label="Загружаем заказы">
+    <div className="orders" role="status" aria-label="Loading orders">
       {[1, 2, 3].map((key) => (
         <div key={key} className="skeleton skeleton-order" />
       ))}
