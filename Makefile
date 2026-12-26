@@ -16,16 +16,16 @@ GOALS := $(or $(MAKECMDGOALS),help)
 
 ifneq ($(filter-out help labs new-lab,$(GOALS)),)
 ifeq ($(LAB),)
-$(error Укажите урок: make $(firstword $(GOALS)) LAB=02. Список уроков: make labs)
+$(error Name the lesson: make $(firstword $(GOALS)) LAB=02. List of lessons: make labs)
 endif
 ifeq ($(wildcard $(DIR)/compose.yml),)
-$(error Урока $(LAB) нет. Список уроков: make labs)
+$(error There is no lesson $(LAB). List of lessons: make labs)
 endif
 ifeq ($(LAB),01)
 ifneq ($(filter check solution% verify-lab,$(GOALS)),)
-$(error Урок 01 про измерение, проверки и готового решения у него нет. Критерий «готово» в labs/01-baseline/README.md)
+$(error Lesson 01 is about measuring, it has no check and no solution. labs/01-baseline/README.md says when it is done)
 endif
-$(info Урок 01 использует приложение урока 02)
+$(info Lesson 01 uses the app of lesson 02)
 endif
 endif
 
@@ -47,99 +47,110 @@ DURATION ?= 60s
 .DEFAULT_GOAL := help
 .PHONY: help labs up up-observability down destroy ps logs seed reset start load top-queries \
 	reset-stats explain psql migration migrate migrate-down check solution solution-revert test \
-	lint new-lab format solution-patch verify-lab
+	lint new-lab format solution-patch verify-lab own-project note-owner
 
-help: ## Показать команды
-	@echo 'make <команда> LAB=NN. Для здорового приложения LAB=base. Внутри папки урока LAB не нужен.'
+help: ## Show the commands
+	@echo 'make <command> LAB=NN. For the healthy app LAB=base. Inside a lesson folder LAB is not needed.'
 	@grep -E '^[a-z-]+:.*## ' "$(ROOT)/Makefile" | awk -F ':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
-labs: ## Уроки и что сейчас запущено
+# Refuse to touch a project that was started from another folder, for example another clone.
+up up-observability down destroy seed reset start load reset-stats explain psql migration migrate \
+	migrate-down check solution solution-revert: own-project
+own-project:
+	@$(SCRIPT)/owner.sh require
+
+# These only read, so they work and say whose project it is.
+ps logs top-queries: note-owner
+note-owner:
+	@$(SCRIPT)/owner.sh note
+
+labs: ## Lessons, and what is running now
 	@"$(ROOT)"/scripts/labs.sh
 
-up: ## Собрать, применить миграции и запустить
+up: ## Build, apply migrations and start
 	@$(SCRIPT)/up.sh
 
-up-observability: ## То же плюс Prometheus и Grafana
+up-observability: ## The same plus Prometheus and Grafana
 	@$(SCRIPT)/up.sh --profile observability
 
-down: ## Остановить всё, данные сохранить
+down: ## Stop everything, keep the data
 	@$(COMPOSE) --profile '*' down
 
-destroy: ## Остановить всё и удалить данные
+destroy: ## Stop everything and delete the data
 	@$(COMPOSE) --profile '*' down --volumes
 
-ps: ## Состояние контейнеров
+ps: ## State of the containers
 	@$(COMPOSE) --profile '*' ps
 
-logs: ## Логи API
+logs: ## API logs
 	@$(COMPOSE) logs -f --tail 50 api
 
-seed: ## Заполнить пустую базу. Профиль задаёт урок или PROFILE=small|medium|full
+seed: ## Fill an empty database. The lesson sets the profile, or PROFILE=small|medium|full
 	@$(PSQL) $(if $(PROFILE),-v profile=$(PROFILE)) -f /sql/seed.sql
 
-reset: ## Удалить все строки и заполнить заново. Схема не меняется
+reset: ## Delete all rows and fill again. The schema stays
 	@$(PSQL) $(if $(PROFILE),-v profile=$(PROFILE)) -v reset=1 -f /sql/seed.sql
 
-start: ## Вернуться к началу урока: исходная схема и данные
+start: ## Return to the start of the lesson: original schema and data
 	@$(SCRIPT)/start.sh $(PROFILE)
 
-load: ## Нагрузка k6: VUS=5 DURATION=60s
+load: ## k6 load: VUS=5 DURATION=60s
 	@$(SCRIPT)/load.sh "$(VUS)" "$(DURATION)"
 
-top-queries: ## Топ SQL-запросов по суммарному времени
+top-queries: ## Top SQL queries by total time
 	@$(PSQL) -f /sql/top-queries.sql
 
-reset-stats: ## Обнулить статистику для top-queries
+reset-stats: ## Clear the statistics for top-queries
 	@$(PSQL) -qc 'SELECT pg_stat_statements_reset()' -o /dev/null
 
-explain: ## Планы запросов /api/users/orders: USER_ID=1 LIMIT=20 STATUS=
+explain: ## Query plans of /api/users/orders: USER_ID=1 LIMIT=20 STATUS=
 	@$(RUN) tools node dist/cli/explain.js --user "$(USER_ID)" --limit "$(LIMIT)" --status "$(STATUS)"
 
-psql: ## Консоль PostgreSQL
+psql: ## PostgreSQL console
 	@$(COMPOSE) exec db psql
 
-migration: ## Создать файл миграции: NAME=AddSomething
-	@echo "$(NAME)" | grep -Eq '^[A-Za-z][A-Za-z0-9]*$$' || { echo 'Укажите имя латиницей: make migration NAME=AddSomething'; exit 1; }
+migration: ## Create a migration file: NAME=AddSomething
+	@echo "$(NAME)" | grep -Eq '^[A-Za-z][A-Za-z0-9]*$$' || { echo 'Give a name of latin letters and digits: make migration NAME=AddSomething'; exit 1; }
 	@$(RUN) --user "$$(id -u):$$(id -g)" -v "$(DIR)/api/src/migrations:/migrations" \
 		tools node node_modules/typeorm/cli.js migration:create "/migrations/$(NAME)" >/dev/null
-	@$(IN_LAB) echo "Создан файл: $$(ls api/src/migrations/*-$(NAME).ts | tail -1)"
+	@$(IN_LAB) echo "Created $$(ls api/src/migrations/*-$(NAME).ts | tail -1)"
 
-migrate: ## Применить миграции
+migrate: ## Apply migrations
 	@$(RUN) migrate
 
-migrate-down: ## Откатить последнюю применённую миграцию
+migrate-down: ## Revert the last applied migration
 	@$(RUN) tools node dist/cli/migrate-down.js
 
-check: ## Проверить решение урока
+check: ## Check your solution of the lesson
 	@$(SCRIPT)/check.sh
 
-solution: ## Спойлер! Применить готовое решение
+solution: ## Spoiler! Apply the ready solution
 	@$(SCRIPT)/solution.sh apply
 
-solution-revert: ## Откатить готовое решение
+solution-revert: ## Revert the ready solution
 	@$(SCRIPT)/solution.sh revert
 
-test: ## Интеграционные тесты на отдельной базе
+test: ## Integration tests on a separate database
 	@$(IN_LAB) $(COMPOSE_TEST)-test run --rm --build api-test; status=$$?; \
 		$(COMPOSE_TEST)-test down --volumes --rmi local; exit $$status
 
-lint: ## Линтеры и проверка типов
+lint: ## Linters and type checks
 	@$(IN_LAB) status=0; \
 		for service in $$($(COMPOSE_TEST)-lint config --services | grep -- '-lint$$'); do \
 			$(COMPOSE_TEST)-lint run --rm --build --no-deps "$$service" || status=1; \
 		done; $(COMPOSE_TEST)-lint down --rmi local; exit $$status
 
-new-lab: ## Автору: новый урок, LAB=NN SLUG=name, FROM=NN если он продолжает другой
+new-lab: ## Authors: new lesson, LAB=NN SLUG=name, FROM=NN if it continues another one
 	@"$(ROOT)"/scripts/new-lab.sh "$(LAB)" "$(SLUG)" "$(FROM)"
 
-format: ## Автору: отформатировать код API
+format: ## Authors: format the API code
 	@$(IN_LAB) $(COMPOSE_TEST)-lint run --rm --build --no-deps --user "$$(id -u):$$(id -g)" \
 		-v "$(DIR)/api/src:/app/src" -v "$(DIR)/api/test:/app/test" api-lint \
 		sh -c 'node_modules/.bin/eslint --fix src test; node_modules/.bin/prettier --write src test'; \
 		status=$$?; $(COMPOSE_TEST)-lint down --rmi local; exit $$status
 
-solution-patch: ## Автору: сохранить незакоммиченные правки урока как готовое решение
+solution-patch: ## Authors: save the uncommitted changes of the lesson as its solution
 	@$(SCRIPT)/solution.sh save
 
-verify-lab: ## Автору: check падает в начале, проходит с решением, откат возвращает всё
+verify-lab: ## Authors: check fails at the start, passes with the solution, the revert restores everything
 	@$(SCRIPT)/verify-lab.sh $(PROFILE)
