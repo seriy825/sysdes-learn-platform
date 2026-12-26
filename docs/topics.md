@@ -32,7 +32,7 @@ Resource marks: ✅ the page was opened and read; 🔎 the URL was seen only in 
 - **Cause:** there are no metrics, percentiles, structured logs or load scenario.
 - **Where to look:** RPS, p50/p95/p99, error rate; `pg_stat_statements`; a correlation id in the logs; k6 thresholds.
 - **Patterns and trade-offs:** RED/USE metrics, a load test as a regression test. The price: overhead, log volume.
-- **Reproduction and metric:** k6 with a mixed scenario against profile S. Before: no numbers. After: a Prometheus/Grafana dashboard and the top 5 queries by total time.
+- **Reproduction and metric:** k6 with a mixed scenario against profile S. Before: no numbers. After: a Prometheus/Grafana dashboard and the top 10 queries by total time.
 - **Interview:** "The API has become slow. Where do you start?"
 - **At work:** always, before any optimization. Do not build a full observability stack for a prototype without users.
 - **Prerequisites:** none.

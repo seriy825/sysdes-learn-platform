@@ -38,7 +38,7 @@ Tested on Linux amd64 with Docker 29 and Compose 5.8. Other platforms (arm64, ma
 
 ## Lessons
 
-Every lesson lives in its own folder with its own copy of the API, its own database and its own compose project. They all use the same ports, so run one lesson at a time. If a port is taken, `make up` tells you which project holds it. To run the same lesson from a second copy of the repository, set a different `COMPOSE_PROJECT_NAME` and different ports in its `.env`.
+Every lesson lives in its own folder with its own copy of the API, its own database and its own compose project. They all use the same ports, so run one lesson at a time. If a port is taken, `make up` tells you which project holds it. To run the same lesson from a second copy of the repository, set another `COMPOSE_PROJECT_NAME` and other ports in its `.env`. Until you do, `make` refuses to touch the containers and data of the first copy. Plain `docker compose` commands do not check this.
 
 | No. | Topic | Status |
 |---|---|---|
