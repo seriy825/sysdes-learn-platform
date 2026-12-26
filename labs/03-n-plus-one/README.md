@@ -37,7 +37,7 @@ Run all the commands below in this folder. If you restart the `toxiproxy` contai
 
 ## Task
 
-Make `GET /api/users/orders` fast without changing its response. The code is in `api/src/orders/`. You do not need a migration, a new index or a new package.
+Make `GET /api/users/orders` fast without changing its response. The code is in `api/src/orders/`. You do not need a migration, a new index or a new package. Keep the names of `OrdersService.latest` and of the exported type `OrderView`, because `make explain` and `make check` use them.
 
 ```bash
 make up      # after every change: builds and starts the new code
@@ -52,6 +52,7 @@ make start   # returns to the start of the lesson, your changes go to git stash
 
 - one request of the heavy user runs at most 5 SQL statements, including the user lookup, both with `limit=20` and with `limit=100`;
 - the response is the same as before: the same orders, items, names, quantities and prices, in the same order;
+- a change in the database is visible in the next response;
 - p95 is at most 150 ms with 5 parallel requests, separately for random users and for the heavy user;
 - creating an order still works.
 
@@ -126,7 +127,7 @@ Before you ask for the items, you already know all the orders. Collect the ids f
 1. **GraphQL and DataLoader.** In a GraphQL server every field has its own function, and none of them sees the whole list. Where would you collect the ids? DataLoader does it: it gathers the keys requested during one tick of the event loop and calls your batch function once. Create it for each request, otherwise its cache lives too long and can show one user the data of another.
 2. **The size of the list.** Here a request has at most 100 orders. What if there were 100 thousand ids? With `IN ($1, $2, ...)` every id is a parameter, and PostgreSQL accepts at most 65,535 of them in one statement. `= ANY($1)` sends one array as one parameter, but the response is still huge. Split the ids into portions, or ask why the list has no limit.
 3. **The same between services.** An order service that asks a product service for one product at a time over HTTP has the same problem, and each call is usually more expensive than a statement. The cure is the same: an endpoint that takes a list of ids.
-4. **A cache.** If you cache products, the statements for products disappear while the cache is warm. If the cache is Redis and you read one key at a time, the round trips stay: they just go to another server. The first request after a restart is as slow as before. Remove the loop first, then decide whether you need a cache. That is lesson 09.
+4. **A cache.** If you cache products, the statements for products disappear while the cache is warm, but a renamed product keeps its old name until the entry expires or is deleted. That is why the check of this lesson does not accept a cache. If the cache is Redis and you read one key at a time, the round trips stay: they just go to another server. The first request after a restart is as slow as before. Remove the loop first, then decide whether you need a cache. That is lesson 09.
 5. **How to keep it fixed.** The next developer can add a loop again. Which test would notice it? Look for the number of SQL statements in `api/test/api.test.ts` in the ready solution.
 
 </details>
@@ -217,7 +218,7 @@ When it is **not** worth fixing, or not with one big JOIN:
 - a background job where nobody waits, and a loop is easier to restart from the middle;
 - several collections of one parent: a JOIN multiplies them, separate queries with a list of ids do not;
 - the related data is needed rarely: load it on request instead of always;
-- the goal is "a single query" and not a faster answer. Between 3 statements and 2 the difference here is 4 ms, between 76 and 3 it is 253 ms.
+- the goal is "a single query" and not a faster answer. Here, going from 76 statements to 3 saved 253 ms. Going from 3 to 2 saved 4 ms, and part of that comes from skipping the objects of the ORM, not from the round trip.
 
 ## Resources
 
