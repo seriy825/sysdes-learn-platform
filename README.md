@@ -90,7 +90,7 @@ In a lesson folder or in `base` the commands work as they are. From the root, ad
 | `make up-observability` | the same plus Prometheus and Grafana | `docker compose --profile observability up -d --wait` |
 | `make down` | stop, keep the data | `docker compose --profile '*' down` |
 | `make destroy` | stop and **delete the data** | `docker compose --profile '*' down --volumes` |
-| `make ps`, `make logs` | state, API logs | `docker compose ps`, `docker compose logs -f api` |
+| `make ps`, `make logs` | state, API logs | `docker compose --profile '*' ps --all`, `docker compose logs -f api` |
 | `make seed` | fill an empty database | `docker compose exec -T db psql -f /sql/seed.sql` |
 | `make reset` | **delete the rows** and fill again | `docker compose exec -T db psql -v reset=1 -f /sql/seed.sql` |
 | `make start` | return to the start of the lesson, **the database is created again** | |

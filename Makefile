@@ -80,7 +80,7 @@ destroy: ## Stop everything and delete the data
 	@$(COMPOSE) --profile '*' down --volumes
 
 ps: ## State of the containers
-	@$(COMPOSE) --profile '*' ps
+	@$(COMPOSE) --profile '*' ps --all
 
 logs: ## API logs
 	@$(COMPOSE) logs -f --tail 50 api
