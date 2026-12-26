@@ -1,0 +1,127 @@
+diff --git a/labs/03-n-plus-one/api/src/orders/order-queries.ts b/labs/03-n-plus-one/api/src/orders/order-queries.ts
+index d8a03f9..f32072a 100644
+--- a/labs/03-n-plus-one/api/src/orders/order-queries.ts
++++ b/labs/03-n-plus-one/api/src/orders/order-queries.ts
+@@ -1,6 +1,16 @@
+ import type { EntityManager, SelectQueryBuilder } from 'typeorm';
++import { Product } from '../products/product.entity.js';
++import { OrderItem } from './order-item.entity.js';
+ import { Order, type OrderStatus } from './order.entity.js';
+ 
++export interface OrderItemRow {
++  orderId: number;
++  productId: number;
++  productName: string;
++  quantity: number;
++  unitPriceCents: number;
++}
++
+ export interface LatestOrdersFilter {
+   userId: number;
+   limit: number;
+@@ -19,3 +29,20 @@ export function latestOrdersQuery(
+     .limit(limit);
+   return status ? query.andWhere('o.status = :status', { status }) : query;
+ }
++
++export function orderItemsQuery(
++  manager: EntityManager,
++  orderIds: number[],
++): SelectQueryBuilder<OrderItem> {
++  return manager
++    .createQueryBuilder(OrderItem, 'i')
++    .innerJoin(Product, 'p', 'p.id = i.productId')
++    .select('i.orderId', 'orderId')
++    .addSelect('i.productId', 'productId')
++    .addSelect('p.name', 'productName')
++    .addSelect('i.quantity', 'quantity')
++    .addSelect('i.unitPriceCents', 'unitPriceCents')
++    .where('i.orderId = ANY(:orderIds)', { orderIds })
++    .orderBy('i.orderId')
++    .addOrderBy('i.id');
++}
+diff --git a/labs/03-n-plus-one/api/src/orders/orders.service.ts b/labs/03-n-plus-one/api/src/orders/orders.service.ts
+index 8dbb5a0..77320f0 100644
+--- a/labs/03-n-plus-one/api/src/orders/orders.service.ts
++++ b/labs/03-n-plus-one/api/src/orders/orders.service.ts
+@@ -9,12 +9,15 @@ import { DataSource, In } from 'typeorm';
+ import { Product } from '../products/product.entity.js';
+ import { type CreateOrderItemDto, MAX_QUANTITY } from './create-order.dto.js';
+ import { OrderItem } from './order-item.entity.js';
+-import { type LatestOrdersFilter, latestOrdersQuery } from './order-queries.js';
++import {
++  type LatestOrdersFilter,
++  latestOrdersQuery,
++  type OrderItemRow,
++  orderItemsQuery,
++} from './order-queries.js';
+ import { Order } from './order.entity.js';
+ 
+-type OrderItemView = Pick<OrderItem, 'productId' | 'quantity' | 'unitPriceCents'> & {
+-  productName: string;
+-};
++type OrderItemView = Omit<OrderItemRow, 'orderId'>;
+ export type OrderView = Omit<Order, 'userId'> & { items: OrderItemView[] };
+ 
+ @Injectable()
+@@ -24,21 +27,14 @@ export class OrdersService {
+   async latest(filter: LatestOrdersFilter): Promise<OrderView[]> {
+     const { manager } = this.dataSource;
+     const orders = await latestOrdersQuery(manager, filter).getMany();
++    if (orders.length === 0) return [];
+ 
+-    const views: OrderView[] = [];
+-    for (const order of orders) {
+-      const items = await manager.find(OrderItem, {
+-        where: { orderId: order.id },
+-        order: { id: 'ASC' },
+-      });
+-      const itemViews: OrderItemView[] = [];
+-      for (const { productId, quantity, unitPriceCents } of items) {
+-        const product = await manager.findOneByOrFail(Product, { id: productId });
+-        itemViews.push({ productId, productName: product.name, quantity, unitPriceCents });
+-      }
+-      views.push(toView(order, itemViews));
+-    }
+-    return views;
++    const orderIds = orders.map((order) => order.id);
++    const rows = await orderItemsQuery(manager, orderIds).getRawMany<OrderItemRow>();
++
++    const itemsByOrder = new Map<number, OrderItemView[]>(orderIds.map((id) => [id, []]));
++    for (const { orderId, ...item } of rows) itemsByOrder.get(orderId)?.push(item);
++    return orders.map((order) => toView(order, itemsByOrder.get(order.id) ?? []));
+   }
+ 
+   async create(userId: number, requested: CreateOrderItemDto[]): Promise<OrderView> {
+diff --git a/labs/03-n-plus-one/api/test/api.test.ts b/labs/03-n-plus-one/api/test/api.test.ts
+index 7c21a81..a69273e 100644
+--- a/labs/03-n-plus-one/api/test/api.test.ts
++++ b/labs/03-n-plus-one/api/test/api.test.ts
+@@ -4,7 +4,7 @@ import type { INestApplication } from '@nestjs/common';
+ import { Test } from '@nestjs/testing';
+ import request from 'supertest';
+ import { DataSource } from 'typeorm';
+-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+ import { AppModule } from '../src/app.module.js';
+ import { setupApp } from '../src/app.setup.js';
+ import { registry } from '../src/observability/request-observer.js';
+@@ -126,6 +126,18 @@ describe('GET /api/users/orders', () => {
+     expect(paid.map((order) => order.id)).toEqual([all[3]?.id]);
+   });
+ 
++  it('runs the same number of SQL statements for any number of orders', async () => {
++    const logQuery = vi.spyOn(dataSource.logger, 'logQuery');
++    const statementsFor = async (limit: number) => {
++      logQuery.mockClear();
++      expect(await listOrders(ALICE, `?limit=${limit}`)).toHaveLength(limit);
++      return logQuery.mock.calls.length;
++    };
++    expect(await statementsFor(1)).toBe(3);
++    expect(await statementsFor(20)).toBe(3);
++    logQuery.mockRestore();
++  });
++
+   it.each(['?limit=0', '?limit=101', '?limit=abc', '?limit=1.5', '?status=unknown', '?foo=1'])(
+     'rejects %s',
+     async (query) => {
