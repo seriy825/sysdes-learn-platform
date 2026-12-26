@@ -5,38 +5,50 @@
 
 number=$1 slug=$2 from=${3:-}
 [[ $number =~ ^[0-9][0-9]$ && $slug =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
-  die 'Пример: make new-lab LAB=03 SLUG=n-plus-one'
-for existing in "$root/labs/$number"-*; do
-  [ ! -e "$existing" ] || die "Урок $number уже есть: ${existing#"$root"/}"
+  die 'Example: make new-lab LAB=03 SLUG=n-plus-one'
+cd "$root"
+for existing in "labs/$number"-*; do
+  [ ! -e "$existing" ] || die "Lesson $number already exists: $existing"
 done
 
-name=$number-$slug
-lab=$root/labs/$name
+lab=labs/$number-$slug
+if [ -n "$from" ]; then
+  source=$(echo "labs/$from"-*)
+  source_patch=$source/solution/solution.patch
+  [ -s "$source_patch" ] || die "Lesson $from has no solution to continue from."
+  ! solution_applied "$source_patch" ||
+    die "The solution of lesson $from is applied. Restore its start first: make solution-revert LAB=$from"
+  start="This lesson starts from the solution of [lesson $from](../${source##*/}/README.md)."
+else
+  source=base
+  start='This lesson starts from the healthy shop.'
+fi
+changes=$(git status --porcelain -- "$source")
+[ -z "$changes" ] || die "A new lesson copies the last commit, but $source has uncommitted changes. Commit or remove them:
+$changes"
 
-copy_files() { git ls-files --cached --others --exclude-standard "$@" | tar cf - -T - | tar xf - -C "$lab"; }
-
-fill_template() {
-  find . -type f | while read -r file; do
-    [ -e "$lab/$file" ] || sed "s/{{NN}}/$number/g" "$file" >"$lab/$file"
-  done
-}
+trap 'rm -rf "$lab" "$lab.tmp"' EXIT
+trap 'exit 130' INT TERM
+mkdir "$lab"
 
 if [ -n "$from" ]; then
-  source=$(echo "$root/labs/$from"-*)
-  [ -s "$source/solution/solution.patch" ] || die "У урока $from нет готового решения, продолжать нечего."
-  mkdir -p "$lab/solution"
-  cd "$source"
-  copy_files . ':(exclude)README.md' ':(exclude)solution'
-  sed "s/^name: sysdes-$from\$/name: sysdes-$number/" "$source/compose.yml" >"$lab/compose.yml"
-  sed -E "/^(diff --git|---|\+\+\+|rename|copy) /s|labs/${source##*/}/|labs/$name/|g" solution/solution.patch |
-    git -C "$root" apply
+  git archive "HEAD:$source" | tar xf - -C "$lab"
+  rm -r "$lab/README.md" "$lab/solution"
+  # The first three path parts, a/labs/NN-slug, belong to the source.
+  git apply -p3 --directory="$lab" "$source_patch" ||
+    die "The solution of lesson $from does not fit its last commit. Check it: make verify-lab LAB=$from"
+  sed "s/^name:.*/name: sysdes-$number/" "$lab/compose.yml" >"$lab.tmp"
+  mv "$lab.tmp" "$lab/compose.yml"
 else
-  mkdir -p "$lab/solution"
-  cd "$root/base"
-  copy_files api .env.example
+  git archive HEAD:base api .env.example | tar xf - -C "$lab"
 fi
-cd "$root/scripts/lesson-template"
-fill_template
 
-echo "Создан labs/$name. Дальше: make up LAB=$number, make seed LAB=$number"
-echo 'Порядок работы автора: docs/lesson-guide.md'
+mkdir "$lab/solution"
+template=scripts/lesson-template
+for file in $(cd "$template" && find . -type f); do
+  [ -e "$lab/$file" ] || sed "s/{{NN}}/$number/g; s|{{START}}|$start|" "$template/$file" >"$lab/$file"
+done
+trap - EXIT
+
+echo "Created $lab. Next: make up LAB=$number, make seed LAB=$number"
+echo 'How to build a lesson: docs/lesson-guide.md'

@@ -1,3 +1,7 @@
-# ⚠️ Спойлер: готовое решение урока {{NN}}
+# ⚠️ Spoiler: solution of lesson {{NN}}
 
-Сначала попробуйте сами: в README урока есть подсказки.
+Try it yourself first: the lesson README has hints.
+
+## The planted problem
+
+## The solution

@@ -1,14 +1,16 @@
-# {{NN}}. Название урока
+# {{NN}}. Lesson title
 
-Черновик: пока это здоровое приложение. Порядок разделов описан в [руководстве автора](../../docs/lesson-guide.md).
+{{START}}
 
-## Симптом
+Draft: remove this line when every section below is filled as described in the [lesson guide](../../docs/lesson-guide.md).
 
-## Задача
+## Symptom
 
-## Критерии приёмки
+## Task
 
-## С чего начать
+## Acceptance criteria
+
+## Where to start
 
 ```bash
 cd labs/{{NN}}-*
@@ -17,12 +19,16 @@ make seed
 make check
 ```
 
-## О чём подумать после
+## Hints
 
-## Вопросы для интервью
+## What to think about next
 
-## На работе
+## Measurements
 
-## Ресурсы
+## Interview questions
 
-Готовое решение: [solution](solution/README.md), со спойлерами.
+## At work
+
+## Resources
+
+Ready solution, with spoilers: [solution](solution/README.md).
