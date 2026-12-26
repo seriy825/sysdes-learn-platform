@@ -8,7 +8,7 @@ export async function run(
 ): Promise<void> {
   try {
     await dataSource.initialize().catch((error: unknown) => {
-      throw new Error('База недоступна. Запустите приложение: make up.', { cause: error });
+      throw new Error('The database is not available. Run make up.', { cause: error });
     });
     await command(dataSource);
   } catch (error) {

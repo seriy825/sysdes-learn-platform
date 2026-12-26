@@ -19,7 +19,7 @@ export interface CheckContext {
 
 export async function countUsers({ dataSource }: CheckContext): Promise<number> {
   const count = await dataSource.manager.count(User);
-  if (count === 0) throw new Error('В базе нет данных. Сначала выполните make seed.');
+  if (count === 0) throw new Error('The database is empty. Run make seed.');
   return count;
 }
 
@@ -42,11 +42,11 @@ export function latencyResult(
   return {
     title,
     passed: failures === 0 && p95 <= thresholdMs,
-    detail: `p95 = ${p95.toFixed(1)} мс при пороге ${thresholdMs} мс, запросов: ${requests}, ошибок: ${failures}.`,
+    detail: `p95 = ${p95.toFixed(1)} ms, threshold ${thresholdMs} ms, requests: ${requests}, errors: ${failures}.`,
     hint:
       failures > 0
-        ? 'API отвечает ошибками. Посмотрите docker compose logs api.'
-        : 'Найдите самый дорогой запрос через make top-queries и посмотрите его план.',
+        ? 'The API answers with errors. Look at docker compose logs api.'
+        : 'Find the most expensive query with make top-queries and look at its plan.',
   };
 }
 
@@ -56,8 +56,8 @@ export async function checkOrderCreation(context: CheckContext): Promise<CheckRe
   const { manager } = dataSource;
   const headers = { 'X-User-Id': String(EMPTY_USER), 'Content-Type': 'application/json' };
   const result = {
-    title: 'Создание заказа работает',
-    hint: 'Запись сломана или данные не совпадают. Посмотрите docker compose logs api и свои миграции.',
+    title: 'Creating an order works',
+    hint: 'Writing is broken or the data does not match. Look at docker compose logs api and at your migrations.',
   };
   const product = await manager
     .createQueryBuilder(Product, 'p')
@@ -74,7 +74,7 @@ export async function checkOrderCreation(context: CheckContext): Promise<CheckRe
   });
   const elapsed = performance.now() - startedAt;
   if (created.status !== 201) {
-    return { ...result, passed: false, detail: `POST /api/orders вернул ${created.status}.` };
+    return { ...result, passed: false, detail: `POST /api/orders returned ${created.status}.` };
   }
   const order = (await created.json()) as OrderView;
 
@@ -91,8 +91,8 @@ export async function checkOrderCreation(context: CheckContext): Promise<CheckRe
       ...result,
       passed,
       detail: passed
-        ? `Заказ создан за ${elapsed.toFixed(0)} мс, виден первым в списке, остаток уменьшился. Тестовый заказ удалён.`
-        : 'Заказ создан, но список заказов, сумма или остаток неверны. Тестовый заказ удалён.',
+        ? `The order was created in ${elapsed.toFixed(0)} ms, it is first in the list, the stock went down. The test order was deleted.`
+        : 'The order was created, but the order list, the total or the stock is wrong. The test order was deleted.',
     };
   } finally {
     await dataSource.transaction(async (transaction) => {

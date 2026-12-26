@@ -13,23 +13,23 @@ import {
 const P95_THRESHOLD_MS = 200;
 const LOAD = { concurrency: 10, seconds: 5 };
 
-/** The healthy shop: «my orders» is fast for everyone and orders can be created. */
+/** The healthy shop: "my orders" is fast for everyone and orders can be created. */
 export async function runChecks(context: CheckContext): Promise<CheckReport> {
   const { apiUrl } = context;
   const userCount = await countUsers(context);
 
-  console.log(`Даю нагрузку: ${LOAD.concurrency} параллельных запросов, ${LOAD.seconds} с...`);
+  console.log(`Applying load: ${LOAD.concurrency} parallel requests, ${LOAD.seconds} s...`);
   const forEveryone = (index: number) =>
     getOrders(apiUrl, randomUser(index, userCount), 'limit=20');
   await runLoad(forEveryone, { ...LOAD, seconds: 2 });
   const everyone = await runLoad(forEveryone, LOAD);
   const heavy = await runLoad(() => getOrders(apiUrl, HEAVY_USER, 'limit=20'), LOAD);
 
-  console.log('Проверяю создание заказа...\n');
+  console.log('Checking that an order can be created...\n');
   return {
     results: [
-      latencyResult('p95 «Моих заказов», случайные пользователи', everyone, P95_THRESHOLD_MS),
-      latencyResult('p95 «Моих заказов», тяжёлый пользователь', heavy, P95_THRESHOLD_MS),
+      latencyResult('p95 of "My orders", random users', everyone, P95_THRESHOLD_MS),
+      latencyResult('p95 of "My orders", heavy user', heavy, P95_THRESHOLD_MS),
       await checkOrderCreation(context),
     ],
   };

@@ -24,7 +24,7 @@ async function explain(
     `EXPLAIN (ANALYZE, BUFFERS) ${sql}`,
     parameters,
   );
-  console.log(`\n=== ${title}\n${sql}\n-- параметры: ${JSON.stringify(parameters)}\n`);
+  console.log(`\n=== ${title}\n${sql}\n-- parameters: ${JSON.stringify(parameters)}\n`);
   console.log(rows.map((row) => row['QUERY PLAN']).join('\n'));
 }
 
@@ -33,20 +33,24 @@ await run(async (dataSource) => {
   const limit = parseId(values.limit);
   const status = ORDER_STATUSES.find((known) => known === values.status);
   if (userId === null || limit === null || (values.status !== '' && !status)) {
-    throw new Error(`Ожидаю --user <id> --limit <n> --status <${ORDER_STATUSES.join('|')}>`);
+    throw new Error(`Expected --user <id> --limit <n> --status <${ORDER_STATUSES.join('|')}>`);
   }
   const { manager } = dataSource;
   if (!(await manager.existsBy(User, { id: userId }))) {
-    throw new Error(`Пользователя ${userId} нет. Если база пустая, выполните make seed.`);
+    throw new Error(`User ${userId} does not exist. If the database is empty, run make seed.`);
   }
 
   const ordersQuery = latestOrdersQuery(manager, { userId, limit, status });
-  await explain(dataSource, 'Запрос 1: последние заказы пользователя', ordersQuery);
+  await explain(dataSource, 'Query 1: latest orders of the user', ordersQuery);
 
   const orderIds = (await ordersQuery.getMany()).map((order) => order.id);
   if (orderIds.length === 0) {
-    console.log('\nЗаказов нет, поэтому второй запрос API не выполняет.');
+    console.log('\nThere are no orders, so the API does not run the second query.');
   } else {
-    await explain(dataSource, 'Запрос 2: товары этих заказов', orderItemsQuery(manager, orderIds));
+    await explain(
+      dataSource,
+      'Query 2: products of these orders',
+      orderItemsQuery(manager, orderIds),
+    );
   }
 });

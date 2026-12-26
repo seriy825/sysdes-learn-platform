@@ -8,7 +8,7 @@ const apiUrl = process.env.API_URL ?? 'http://api:3000';
 await run(
   async (dataSource) => {
     const health = await fetch(`${apiUrl}/api/health`).catch(() => null);
-    if (!health?.ok) throw new Error('API не отвечает. Запустите приложение: make up.');
+    if (!health?.ok) throw new Error('The API does not respond. Run make up.');
 
     const { results, epilogue } = await runChecks({ dataSource, apiUrl });
     process.exitCode = printResults(results) ? 0 : 1;

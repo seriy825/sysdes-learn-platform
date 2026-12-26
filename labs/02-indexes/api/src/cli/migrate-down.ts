@@ -9,21 +9,23 @@ await run(async (dataSource) => {
   );
   const last = applied[0]?.name;
   if (!last || applied.length === 1) {
-    throw new Error('Откатывать нечего: применена только начальная схема.');
+    throw new Error('Nothing to revert: only the initial schema is applied.');
   }
   if (expected && last !== expected) {
-    throw new Error(`Последней применена другая миграция: ${last}. Сначала откатите её.`);
+    throw new Error(`The last applied migration is a different one: ${last}. Revert it first.`);
   }
   const migration = dataSource.migrations.find(({ name, constructor }) =>
     [name, constructor.name].includes(last),
   );
   if (!migration) {
-    throw new Error(`Миграция ${last} применена, но её файла нет. Верните файл и повторите.`);
+    throw new Error(
+      `Migration ${last} is applied, but its file is missing. Restore the file and try again.`,
+    );
   }
 
   // The TypeORM command ignores the `transaction` flag of the migration when it reverts.
   await dataSource.undoLastMigration({
     transaction: migration.transaction === false ? 'none' : 'each',
   });
-  console.log(`Откачена миграция ${last}.`);
+  console.log(`Reverted migration ${last}.`);
 });

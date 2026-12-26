@@ -27,7 +27,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   const { dataSource, apiUrl } = context;
   const userCount = await countUsers(context);
 
-  console.log('Читаю планы запросов...');
+  console.log('Reading query plans...');
   const ordinary = await plansFor(dataSource, { userId: ORDINARY_USER, limit: LIMIT });
   const heavy = await plansFor(dataSource, { userId: HEAVY_USER, limit: LIMIT });
   const filtered = await plansFor(dataSource, {
@@ -37,14 +37,14 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   });
   const plans = [ordinary, heavy, filtered];
 
-  console.log(`Даю нагрузку: ${LOAD.concurrency} параллельных запросов, ${LOAD.seconds} с...`);
+  console.log(`Applying load: ${LOAD.concurrency} parallel requests, ${LOAD.seconds} s...`);
   const forEveryone = (index: number) =>
     getOrders(apiUrl, randomUser(index, userCount), `limit=${LIMIT}`);
   await runLoad(forEveryone, { ...LOAD, seconds: 2 });
   const everyone = await runLoad(forEveryone, LOAD);
   const heavyOnly = await runLoad(() => getOrders(apiUrl, HEAVY_USER, `limit=${LIMIT}`), LOAD);
 
-  console.log('Проверяю создание заказа...\n');
+  console.log('Checking that an order can be created...\n');
   const write = await checkOrderCreation(context);
 
   return {
@@ -58,8 +58,8 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
         plans.map((plan) => plan.items),
       ),
       fewPages(heavy.orders, filtered.orders),
-      latencyResult('p95 под нагрузкой, случайные пользователи', everyone, P95_THRESHOLD_MS),
-      latencyResult('p95 под нагрузкой, тяжёлый пользователь', heavyOnly, P95_THRESHOLD_MS),
+      latencyResult('p95 under load, random users', everyone, P95_THRESHOLD_MS),
+      latencyResult('p95 under load, heavy user', heavyOnly, P95_THRESHOLD_MS),
       write,
     ],
     epilogue: await describeIndexCost(dataSource),
@@ -71,9 +71,7 @@ async function plansFor(dataSource: DataSource, filter: LatestOrdersFilter) {
   const query = latestOrdersQuery(manager, filter);
   const orderIds = (await query.getMany()).map((order) => order.id);
   if (orderIds.length === 0) {
-    throw new Error(
-      `У пользователя ${filter.userId} нет заказов. Пересоздайте данные: make reset.`,
-    );
+    throw new Error(`User ${filter.userId} has no orders. Create the data again: make reset.`);
   }
   return {
     orders: await summarizePlan(query),
@@ -84,21 +82,21 @@ async function plansFor(dataSource: DataSource, filter: LatestOrdersFilter) {
 function noSeqScan(table: string, plans: PlanSummary[]): CheckResult {
   const passed = plans.every((plan) => !plan.sequentiallyScanned.has(table));
   return {
-    title: `Таблица ${table} не читается целиком`,
+    title: `Table ${table} is not read in full`,
     passed,
     detail: passed
-      ? 'Seq Scan в планах тяжёлого и обычного пользователя нет.'
-      : `В плане есть Seq Scan по ${table}.`,
-    hint: `Посмотрите make explain: по какому условию запрос ищет строки в ${table} и что помогло бы найти их без полного чтения?`,
+      ? 'There is no Seq Scan in the plans of the heavy and the ordinary user.'
+      : `The plan contains a Seq Scan on ${table}.`,
+    hint: `Look at make explain: which condition does the query use to find rows in ${table}, and what would help to find them without reading the whole table?`,
   };
 }
 
 function fewPages(heavy: PlanSummary, filtered: PlanSummary): CheckResult {
   return {
-    title: 'Для тяжёлого пользователя база читает немного страниц',
+    title: 'The database reads few pages for the heavy user',
     passed: Math.max(heavy.pages, filtered.pages) <= MAX_PAGES,
-    detail: `Чтобы найти ${LIMIT} заказов, прочитано страниц по 8 КБ: ${heavy.pages}, с фильтром по статусу cancelled: ${filtered.pages} (допустимо до ${MAX_PAGES}).`,
-    hint: 'Найти строки пользователя мало, их ещё нужно отдать «сначала новые». Сравните Buffers и шаги плана для тяжёлого и обычного пользователя: make explain USER_ID=1 и USER_ID=2.',
+    detail: `Pages of 8 KB read to find ${LIMIT} orders: ${heavy.pages}, with a filter by status cancelled: ${filtered.pages} (up to ${MAX_PAGES} allowed).`,
+    hint: 'Finding the rows of the user is not enough, they must also be returned newest first. Compare Buffers and the plan steps for the heavy and the ordinary user: make explain USER_ID=1 and USER_ID=2.',
   };
 }
 
@@ -115,7 +113,7 @@ async function describeIndexCost(dataSource: DataSource): Promise<string> {
     ORDER BY i.relname
   `);
   if (indexes.length === 0) {
-    return '\nЦена решения\n  Дополнительных индексов на orders и order_items нет.';
+    return '\nThe price of the solution\n  There are no additional indexes on orders and order_items.';
   }
   const [total] = await dataSource.query<{ added: string; tables: string }[]>(`
     SELECT pg_size_pretty(sum(pg_relation_size(x.indexrelid))) AS added,
@@ -127,13 +125,13 @@ async function describeIndexCost(dataSource: DataSource): Promise<string> {
   const lines = indexes.map(({ name, size, definition, valid }) => {
     const warning = valid
       ? ''
-      : '  ⚠️ INVALID: построение не завершилось, удалите и создайте заново';
+      : '  ⚠️ INVALID: the build did not finish, drop it and create it again';
     return `  ${size.padStart(8)}  ${name}: ${definition.replace(/^.* USING /, '')}${warning}`;
   });
   return [
-    '\nЦена решения',
+    '\nThe price of the solution',
     ...lines,
-    `  Всего добавлено ${total?.added} к таблицам на ${total?.tables}.`,
-    '  Каждый INSERT в эти таблицы теперь обновляет и эти индексы. Все ли они нужны?',
+    `  Total: ${total?.added} added to tables of ${total?.tables}.`,
+    '  Every INSERT into these tables now updates these indexes too. Are they all needed?',
   ].join('\n');
 }
