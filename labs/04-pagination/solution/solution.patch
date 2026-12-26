@@ -1,0 +1,325 @@
+diff --git a/labs/04-pagination/api/src/products/list-products.query.ts b/labs/04-pagination/api/src/products/list-products.query.ts
+index 0c3f57a..6726f06 100644
+--- a/labs/04-pagination/api/src/products/list-products.query.ts
++++ b/labs/04-pagination/api/src/products/list-products.query.ts
+@@ -1,12 +1,10 @@
+ import { Type } from 'class-transformer';
+-import { IsInt, Max, Min } from 'class-validator';
++import { IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+ 
+ export class ListProductsQuery {
+-  @Type(() => Number)
+-  @IsInt()
+-  @Min(1)
+-  @Max(1_000_000)
+-  page: number = 1;
++  @IsOptional()
++  @IsString()
++  cursor?: string;
+ 
+   @Type(() => Number)
+   @IsInt()
+diff --git a/labs/04-pagination/api/src/products/product-cursor.ts b/labs/04-pagination/api/src/products/product-cursor.ts
+new file mode 100644
+index 0000000..88660cf
+--- /dev/null
++++ b/labs/04-pagination/api/src/products/product-cursor.ts
+@@ -0,0 +1,31 @@
++import { parseId } from '../common/parse-id.js';
++
++/** The place of a product in the feed. */
++export interface FeedPosition {
++  /** UTC with microseconds, as PostgreSQL stores it. A JavaScript Date would cut them off. */
++  createdAt: string;
++  id: number;
++}
++
++const CONTENT = /^([1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z)_(\d+)$/;
++
++export function encodeCursor({ createdAt, id }: FeedPosition): string {
++  return Buffer.from(`${createdAt}_${id}`).toString('base64url');
++}
++
++/** Returns null for everything that encodeCursor could not have made. */
++export function decodeCursor(cursor: string): FeedPosition | null {
++  const [, createdAt, digits] = CONTENT.exec(Buffer.from(cursor, 'base64url').toString()) ?? [];
++  const id = parseId(digits);
++  if (!createdAt || id === null || !isRealTime(createdAt)) return null;
++
++  const position = { createdAt, id };
++  // Node.js skips characters that do not belong to base64url instead of refusing them.
++  return encodeCursor(position) === cursor ? position : null;
++}
++
++/** JavaScript moves February 30 to March, so the date must survive the way there and back. */
++function isRealTime(text: string): boolean {
++  const date = new Date(text);
++  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === text.slice(0, 19);
++}
+diff --git a/labs/04-pagination/api/src/products/products.controller.ts b/labs/04-pagination/api/src/products/products.controller.ts
+index fabb058..1a58d39 100644
+--- a/labs/04-pagination/api/src/products/products.controller.ts
++++ b/labs/04-pagination/api/src/products/products.controller.ts
+@@ -1,8 +1,9 @@
+-import { Controller, Get, NotFoundException, Query } from '@nestjs/common';
++import { BadRequestException, Controller, Get, NotFoundException, Query } from '@nestjs/common';
+ import { InjectRepository } from '@nestjs/typeorm';
+ import { Repository } from 'typeorm';
+ import { IdParam } from '../common/parse-id.js';
+ import { ListProductsQuery } from './list-products.query.js';
++import { decodeCursor, encodeCursor } from './product-cursor.js';
+ import { Product } from './product.entity.js';
+ 
+ @Controller('products')
+@@ -10,16 +11,33 @@ export class ProductsController {
+   constructor(@InjectRepository(Product) private readonly products: Repository<Product>) {}
+ 
+   @Get()
+-  async list(@Query() { page, limit }: ListProductsQuery) {
+-    const [items, total] = await Promise.all([
+-      this.products.find({
+-        order: { createdAt: 'DESC', id: 'DESC' },
+-        skip: (page - 1) * limit,
+-        take: limit,
+-      }),
+-      this.products.count(),
+-    ]);
+-    return { items, page, limit, total, hasNext: page * limit < total };
++  async list(@Query() { cursor, limit }: ListProductsQuery) {
++    const query = this.products
++      .createQueryBuilder('p')
++      .addSelect(
++        `to_char(p.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
++        'position_time',
++      )
++      .orderBy('p.createdAt', 'DESC')
++      .addOrderBy('p.id', 'DESC')
++      // One more than asked for: its presence says that there is a next page.
++      .limit(limit + 1);
++
++    if (cursor !== undefined) {
++      const after = decodeCursor(cursor);
++      if (!after) throw new BadRequestException('cursor is not valid');
++      query.where('(p.createdAt, p.id) < (CAST(:createdAt AS timestamptz), :id)', after);
++    }
++
++    const { entities, raw } = await query.getRawAndEntities<{
++      p_id: number;
++      position_time: string;
++    }>();
++    const last = raw.length > limit ? raw[limit - 1] : undefined;
++    return {
++      items: entities.slice(0, limit),
++      nextCursor: last ? encodeCursor({ createdAt: last.position_time, id: last.p_id }) : null,
++    };
+   }
+ 
+   @Get(':id')
+diff --git a/labs/04-pagination/api/test/api.test.ts b/labs/04-pagination/api/test/api.test.ts
+index 68ca192..c2c46c1 100644
+--- a/labs/04-pagination/api/test/api.test.ts
++++ b/labs/04-pagination/api/test/api.test.ts
+@@ -236,31 +236,105 @@ describe('POST /api/orders', () => {
+   });
+ });
+ 
+-describe('products, users, health', () => {
+-  it('pages through products, newest first', async () => {
+-    await dataSource.query(`UPDATE products SET created_at = '2026-01-01' WHERE id <> 1`);
+-    await dataSource.query(`UPDATE products SET created_at = '2026-01-02' WHERE id = 1`);
+-    const first = await http().get('/api/products?limit=2').expect(200);
+-    expect(first.body).toMatchObject({
+-      items: [{ id: 1 }, { id: 3 }],
+-      page: 1,
+-      limit: 2,
+-      total: 3,
+-      hasNext: true,
+-    });
+-    const second = await http().get('/api/products?limit=2&page=2').expect(200);
+-    expect(second.body).toMatchObject({ items: [{ id: 2 }], page: 2, total: 3, hasNext: false });
+-    const beyond = await http().get('/api/products?limit=2&page=3').expect(200);
+-    expect(beyond.body).toMatchObject({ items: [], page: 3, total: 3, hasNext: false });
++describe('GET /api/products', () => {
++  interface Feed {
++    items: { id: number }[];
++    nextCursor: string | null;
++  }
++
++  // Ids do not follow the time. Products 2, 5 and 7 are one import. Product 6 is one microsecond
++  // newer than 3, and both fall into the same millisecond.
++  const FEED = [4, 7, 5, 2, 6, 3, 1];
++
++  beforeEach(async () => {
++    await dataSource.query('TRUNCATE order_items, orders, products RESTART IDENTITY CASCADE');
++    await dataSource.query(`
++      INSERT INTO products (name, description, price_cents, stock, created_at)
++      SELECT 'Product ' || n, '', 1000, 1, created_at
++      FROM unnest(ARRAY[
++        '2026-01-01 00:00:00.000001', '2026-01-03 10:00:00.123456', '2026-01-02 10:00:00.123456',
++        '2026-01-04 00:00:00',        '2026-01-03 10:00:00.123456', '2026-01-02 10:00:00.123457',
++        '2026-01-03 10:00:00.123456'
++      ]::timestamptz[]) WITH ORDINALITY AS t (created_at, n)
++    `);
+   });
+ 
+-  it.each(['?page=0', '?page=1.5', '?page=abc', '?limit=0', '?limit=101', '?foo=1'])(
+-    'rejects the catalog address %s',
+-    async (query) => {
+-      await http().get(`/api/products${query}`).expect(400);
++  const getFeed = async (limit: number, cursor?: string | null): Promise<Feed> => {
++    const response = await http()
++      .get('/api/products')
++      .query({ limit, ...(cursor && { cursor }) })
++      .expect(200);
++    return response.body as Feed;
++  };
++  const idsOf = ({ items }: Feed) => items.map((item) => item.id);
++  const encode = (text: string) => Buffer.from(text).toString('base64url');
++
++  it.each([1, 2, 3, 6, 7, 100])(
++    'returns every product once, newest first, with limit %i',
++    async (limit) => {
++      const pages = [await getFeed(limit)];
++      for (let cursor = pages[0]?.nextCursor; cursor; cursor = pages.at(-1)?.nextCursor) {
++        pages.push(await getFeed(limit, cursor));
++      }
++      expect(pages.flatMap(idsOf)).toEqual(FEED);
++      expect(pages).toHaveLength(Math.ceil(FEED.length / limit));
+     },
+   );
+ 
++  it('accepts a cursor with a different limit', async () => {
++    const { nextCursor } = await getFeed(3);
++    expect(idsOf(await getFeed(2, nextCursor))).toEqual(FEED.slice(3, 5));
++  });
++
++  it('repeats nothing when a product is added between two pages', async () => {
++    const { nextCursor } = await getFeed(3);
++    await dataSource.query(
++      `INSERT INTO products (name, description, price_cents, stock) VALUES ('New', '', 1000, 1)`,
++    );
++    expect(idsOf(await getFeed(3, nextCursor))).toEqual(FEED.slice(3, 6));
++  });
++
++  it('skips nothing when products are deleted between two pages', async () => {
++    const { nextCursor } = await getFeed(3);
++    // The last one of the page too: the cursor points at it.
++    await dataSource.query('DELETE FROM products WHERE id = ANY($1)', [FEED.slice(1, 3)]);
++    expect(idsOf(await getFeed(3, nextCursor))).toEqual(FEED.slice(3, 6));
++  });
++
++  it('returns an empty feed without a cursor', async () => {
++    await dataSource.query('DELETE FROM products');
++    expect(await getFeed(3)).toEqual({ items: [], nextCursor: null });
++  });
++
++  it.each([
++    '',
++    'garbage',
++    '\0',
++    encode(''),
++    encode('{}'),
++    encode('2026-01-03T10:00:00.123456Z'),
++    encode('2026-01-03T10:00:00.123Z_5'),
++    encode('2026-02-30T10:00:00.123456Z_5'),
++    encode('2026-01-03T25:00:00.123456Z_5'),
++    encode('0000-01-03T10:00:00.123456Z_5'),
++    encode('2026-01-03T10:00:00.123456Z_abc'),
++    encode('2026-01-03T10:00:00.123456Z_0'),
++    encode('2026-01-03T10:00:00.123456Z_9223372036854775808'),
++    `${encode('2026-01-03T10:00:00.123456Z_5')}!`,
++  ])('rejects the cursor %j', async (cursor) => {
++    await http().get('/api/products').query({ cursor }).expect(400);
++  });
++
++  it('rejects a repeated cursor, a wrong limit and unknown parameters', async () => {
++    const { nextCursor } = await getFeed(3);
++    await http().get(`/api/products?cursor=${nextCursor}&cursor=${nextCursor}`).expect(400);
++    for (const query of ['limit=0', 'limit=101', 'limit=abc', 'page=2']) {
++      await http().get(`/api/products?${query}`).expect(400);
++    }
++  });
++});
++
++describe('products, users, health', () => {
+   it('returns one product or a clear error', async () => {
+     const response = await http().get('/api/products/2').expect(200);
+     expect(response.body).toMatchObject({ id: 2, name: 'Lamp', priceCents: 2500, stock: 5 });
+diff --git a/labs/04-pagination/web/src/app/(catalogue)/page.tsx b/labs/04-pagination/web/src/app/(catalogue)/page.tsx
+index f0f053f..8a3626a 100644
+--- a/labs/04-pagination/web/src/app/(catalogue)/page.tsx
++++ b/labs/04-pagination/web/src/app/(catalogue)/page.tsx
+@@ -6,17 +6,17 @@ import { getTimedFromApi } from '@/lib/server-api';
+ import type { ProductPage } from '@/lib/types';
+ 
+ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
+-  const { page = '1' } = await searchParams;
++  const { cursor } = await searchParams;
+   const { data: result, elapsed } = await getTimedFromApi<ProductPage>(
+-    `/products?page=${encodeURIComponent(String(page))}`,
++    cursor === undefined ? '/products' : `/products?cursor=${encodeURIComponent(String(cursor))}`,
+   );
+   if (!result) notFound();
+ 
+   if (result.items.length === 0) {
+     return (
+       <div className="empty">
+-        <h1>{result.page === 1 ? 'The catalog is empty' : 'No more products here'}</h1>
+-        {result.page === 1 ? (
++        <h1>{cursor === undefined ? 'The catalog is empty' : 'No more products here'}</h1>
++        {cursor === undefined ? (
+           <p>
+             Run <code>make seed</code> to fill the database, then reload the page.
+           </p>
+@@ -29,8 +29,6 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
+     );
+   }
+ 
+-  const lastPage = Math.ceil(result.total / result.limit);
+-
+   return (
+     <>
+       <h1>Catalog</h1>
+@@ -38,7 +36,6 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
+         <span>
+           API response: <strong>{formatDuration(elapsed)}</strong>
+         </span>
+-        {result.hasNext && <Link href={`/?page=${lastPage}`}>Last page</Link>}
+       </div>
+       <ul className="grid">
+         {result.items.map((product) => (
+@@ -52,11 +49,13 @@ export default async function CataloguePage({ searchParams }: PageProps<'/'>) {
+         ))}
+       </ul>
+       <nav className="pager" aria-label="Catalog pages">
+-        {result.page > 1 ? <Link href={`/?page=${result.page - 1}`}>← Previous</Link> : <span />}
+-        <span>
+-          Page {result.page} of {lastPage}
+-        </span>
+-        {result.hasNext ? <Link href={`/?page=${result.page + 1}`}>Next →</Link> : <span />}
++        {cursor === undefined ? <span /> : <Link href="/">← Back to the start</Link>}
++        <span>{result.nextCursor === null && 'End of the catalog'}</span>
++        {result.nextCursor === null ? (
++          <span />
++        ) : (
++          <Link href={`/?cursor=${encodeURIComponent(result.nextCursor)}`}>Next →</Link>
++        )}
+       </nav>
+     </>
+   );
+diff --git a/labs/04-pagination/web/src/lib/types.ts b/labs/04-pagination/web/src/lib/types.ts
+index 27e61d7..a5cdb43 100644
+--- a/labs/04-pagination/web/src/lib/types.ts
++++ b/labs/04-pagination/web/src/lib/types.ts
+@@ -8,10 +8,7 @@ export interface Product {
+ 
+ export interface ProductPage {
+   items: Product[];
+-  page: number;
+-  limit: number;
+-  total: number;
+-  hasNext: boolean;
++  nextCursor: string | null;
+ }
+ 
+ export type OrderStatus = 'new' | 'paid' | 'shipped' | 'delivered' | 'cancelled';
