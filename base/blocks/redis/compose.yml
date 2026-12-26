@@ -1,0 +1,26 @@
+services:
+  redis:
+    image: redis:8.8.6-alpine3.23
+    command:
+      - sh
+      - -c
+      - exec docker-entrypoint.sh redis-server --save "" --maxmemory "$$MAXMEMORY" --maxmemory-policy "$$MAXMEMORY_POLICY"
+    environment:
+      MAXMEMORY: 128mb
+      MAXMEMORY_POLICY: allkeys-lru
+    cpus: 0.5
+    # Keep it well above MAXMEMORY: client buffers and fragmentation come on top.
+    mem_limit: 256m
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'

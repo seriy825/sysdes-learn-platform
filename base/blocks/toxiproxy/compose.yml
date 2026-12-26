@@ -1,0 +1,31 @@
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.13.0
+    cpus: 0.5
+    mem_limit: 128m
+    healthcheck:
+      test: ['CMD', '/toxiproxy-cli', 'list']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'
+
+  # Applies the lesson's proxies.json. Toxiproxy itself can read proxies from a file, but not toxics.
+  toxiproxy-config:
+    image: node:24.24.0-alpine3.24
+    command: ['node', '/block/configure.mjs', '/config/proxies.json']
+    environment:
+      TOXIPROXY_URL: http://toxiproxy:8474
+    volumes:
+      - ./configure.mjs:/block/configure.mjs:ro
+    depends_on:
+      toxiproxy:
+        condition: service_healthy
+    restart: 'no'
