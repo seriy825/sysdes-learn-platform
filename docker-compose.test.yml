@@ -1,0 +1,46 @@
+name: shop-test
+
+services:
+  db:
+    image: postgres:18.7-alpine3.24
+    command: ['postgres', '-c', 'shared_preload_libraries=pg_stat_statements', '-c', 'fsync=off']
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_USER: shop
+      POSTGRES_PASSWORD: test
+    tmpfs: /var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -q -U shop']
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  api-test:
+    image: shop-api-source
+    build:
+      context: ./apps/api
+      target: source
+    command: ['sh', '-c', 'npm run build && node node_modules/typeorm/cli.js migration:run -d dist/database/data-source.js && npm test']
+    environment:
+      DB_HOST: db
+      DB_NAME: shop
+      DB_USER: shop
+      DB_PASSWORD: test
+      LOG_LEVEL: silent
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api-lint:
+    image: shop-api-source
+    build:
+      context: ./apps/api
+      target: source
+    command: ['sh', '-c', 'npm run lint && npm run typecheck']
+
+  web-lint:
+    image: shop-web-source
+    build:
+      context: ./apps/web
+      target: source
+    command: ['sh', '-c', 'npm run typecheck && npm run lint']
