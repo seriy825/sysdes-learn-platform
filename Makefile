@@ -1,5 +1,6 @@
 DC := docker compose
-DC_TEST := docker compose -f docker-compose.test.yml
+# The explicit project keeps test containers apart even when COMPOSE_PROJECT_NAME is set.
+DC_TEST := docker compose -p shop-test -f docker-compose.test.yml
 RUN := docker compose --progress quiet run --rm
 PSQL := $(DC) exec -T db psql
 TYPEORM := node node_modules/typeorm/cli.js
