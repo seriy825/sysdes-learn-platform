@@ -1,0 +1,5 @@
+dist
+node_modules
+package-lock.json
+# Written by the TypeORM generator in its own style.
+src/migrations
