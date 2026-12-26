@@ -39,6 +39,8 @@ services:
 
   k6:
     extends: { file: ../../base/compose.yml, service: k6 }
+    environment:
+      USERS: ${USERS:-10000}
 
   prometheus:
     extends: { file: ../../base/compose.yml, service: prometheus }

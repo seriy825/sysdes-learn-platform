@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DataSource } from 'typeorm';
 import type { OrderStatus } from '../orders/order.entity.js';
+import { Product } from '../products/product.entity.js';
 import { type LoadResult, runLoad } from './lib/load-test.js';
 import type { CheckReport, CheckResult } from './lib/report.js';
 import {
@@ -40,6 +41,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
 
   console.log('Comparing responses with the database...');
   const response = await correctResponse(context);
+  const freshness = await freshResponse(context);
 
   console.log('Counting SQL statements...');
   const statements = [
@@ -59,6 +61,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
     results: [
       ...statements,
       response,
+      freshness,
       fastEnough('p95 under load, random users', everyone),
       fastEnough('p95 under load, heavy user', heavy),
       await checkOrderCreation(context),
@@ -164,6 +167,50 @@ async function expectedOrders(
   );
   // The same conversion that the API response went through, for example of dates.
   return JSON.parse(JSON.stringify(rows)) as unknown[];
+}
+
+/** Renames a product of the newest order between two identical requests, then restores the name. */
+async function freshResponse({ dataSource, apiUrl }: CheckContext): Promise<CheckResult> {
+  const productInNewestOrder = async () => {
+    const response = await getOrders(apiUrl, HEAVY_USER, 'limit=20');
+    if (!response.ok) return undefined;
+    const { items: orders } = (await response.json()) as {
+      items: { items: { productId: number; productName: string }[] }[];
+    };
+    return orders[0]?.items[0];
+  };
+  const result = {
+    title: 'A change in the database is visible in the next response',
+    hint: 'The answer must come from the current state of the database, also when the same request was made a moment ago. Where could the old value have been kept?',
+  };
+
+  const { manager } = dataSource;
+  const before = await productInNewestOrder();
+  const product = before && (await manager.findOneBy(Product, { id: before.productId }));
+  if (!product) {
+    return {
+      ...result,
+      passed: false,
+      detail: 'The response for the heavy user has no order with a known product.',
+      hint: 'Look at the failed check of orders and items first.',
+    };
+  }
+  const { id, name } = product;
+  const newName = `${name} (renamed by the check)`;
+  try {
+    await manager.update(Product, { id }, { name: newName });
+    const after = await productInNewestOrder();
+    const passed = after?.productName === newName;
+    return {
+      ...result,
+      passed,
+      detail: passed
+        ? 'A product was renamed, the next response had the new name. The old name was restored.'
+        : `The response shows old data: product ${id} was renamed to "${newName}", the next response had "${after?.productName}". The old name was restored.`,
+    };
+  } finally {
+    await manager.update(Product, { id }, { name });
+  }
 }
 
 function fastEnough(title: string, load: LoadResult): CheckResult {
