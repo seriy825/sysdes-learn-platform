@@ -4,7 +4,7 @@ The course is one small shop app and 26 lessons. Every lesson reproduces ONE sys
 
 ## Boundaries
 - Work only in `labs/NN-slug/`. Never edit `base/`, `scripts/`, the root files, `docs/` or another lesson. If the base needs a change, ask the platform lead and describe the need.
-- Start with `make new-lab LAB=NN SLUG=slug`. It copies the healthy base; your lesson then plants its one problem.
+- Start with `make new-lab LAB=NN SLUG=slug`. It copies the healthy base; your lesson then plants its one problem. If the lesson builds on another one, see the end of this guide.
 - Branch `lab/NN-slug`, one pull request per lesson, merged after the lesson's tester accepts it and `make verify-lab LAB=NN` passes.
 
 ## Workflow
@@ -12,13 +12,15 @@ The course is one small shop app and 26 lessons. Every lesson reproduces ONE sys
 Run everything inside `labs/NN-slug/`. From the root the same commands need `LAB=NN`.
 
 1. **Create.** `make new-lab LAB=NN SLUG=slug` in the root, then `cd labs/NN-slug`, `make up`, `make seed`, `make check`. The new lesson is healthy and green.
-2. **Plant the problem** in `api/`, `compose.yml` or the data, and write `api/src/check/check.ts`. After every code change: `make up`. After every seed change: `make reset`.
+2. **Plant the problem** in `api/`, `compose.yml` or the data, and write `api/src/check/check.ts`. After every code or compose change: `make up`. After every seed change: `make reset`. When you add a lesson seed for the first time, run both, in this order.
 3. **Clean the start state.** `make format`, `make lint`, `make test`. Then `make check` must fail for the right reason.
-4. **Commit the start state.** The patch is built against the last commit.
+4. **Commit the start state.** The patch is built against the last commit, and `make verify-lab` refuses to run while the start state has uncommitted changes.
 5. **Solve it** in the same files, as a learner would: edit, `make up`, `make check`. Run `make lint` and `make test` again: they must be green with the solution too.
 6. **Save the solution.** `make solution-patch` writes all uncommitted changes of the lesson, except `README.md` and `solution/`, to `solution/solution.patch`. Then `make solution-revert` restores the start state, files and schema.
-7. **Prove it.** `make verify-lab` needs only the patch, not a commit. It uses its own compose project, volumes and free ports, so your data stays. It fails if the patch no longer applies, if the check passes at the start or fails with the solution, and if the revert leaves a trace in files or schema. Stop other lessons first, they distort the numbers.
-8. **Commit** the patch and the texts.
+7. **Prove it.** `make verify-lab` tests the committed start state with the patch, which may still be uncommitted. It uses its own compose project, volumes and free ports, so your data stays. It fails if the patch no longer applies, if the check passes at the start or fails with the solution, and if the revert leaves a trace in files or schema. Stop other lessons first, they distort the numbers.
+8. **Commit** the patch and the texts. `git status` must be clean before the pull request.
+
+Two clones on one machine, for example yours and the tester's, must not run the same lesson under one project name. In the `.env` of the second clone set another `COMPOSE_PROJECT_NAME`, `WEB_PORT`, `DB_PORT`, `PROMETHEUS_PORT` and `GRAFANA_PORT`. `make test`, `make lint` and `make verify-lab` are separate by themselves.
 
 If the start code changes later, the patch may go stale. Apply what still fits with `git apply --3way solution/solution.patch`, fix the rest, `git reset`, then repeat steps 5 to 7. `make start` returns to the last commit with a fresh database and moves uncommitted files to `git stash`.
 
@@ -76,7 +78,12 @@ Migrations: never edit an applied one, and in a solution only add new files. `ma
 
 ## Code
 - TypeScript strict, NestJS and Next.js as in the base; same module style, linters and test setup. New behaviour gets integration tests against real services.
-- Redis client: `ioredis`. Queues: `bullmq`, with its own Redis using `noeviction`. Take shared infrastructure from `base/blocks/`.
+- Redis client: `ioredis` 6.2.0. Queues: `bullmq` 6.9.2 with `@nestjs/bullmq` 12.1.0 and their own Redis using `noeviction`. Use exactly these versions, so that lessons do not differ. Take shared infrastructure from `base/blocks/`.
+- Add a package without local Node, inside the lesson folder:
+  ```bash
+  docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/api:/app" -w /app \
+    node:24.24.0-alpine3.24 npm install --save-exact --package-lock-only ioredis@6.2.0
+  ```
 - Exact versions, lockfile committed, image tags pinned. No secrets, no traces of the author's environment.
 - Comments in English, only where the reason is not obvious. No dead code, no TODO.
 
@@ -84,4 +91,4 @@ Migrations: never edit an applied one, and in a solution only add new files. `ma
 Only what you measured, with the limits it was measured on. Statements about PostgreSQL, Redis and so on need an official source in the resources.
 
 ## Lessons that build on another
-10 and 12 start from the solution of 09; 22 from 13; 23 from 21 and 22; 24 and 25 from 22; 26 from 17. Copy the finished code; do not import from another lesson's folder.
+10 and 12 start from the solution of 09; 22 from 13; 23 from 21 and 22; 24 and 25 from 22; 26 from 17. Wait until the earlier lesson is merged, then create yours from its solved state: `make new-lab LAB=10 SLUG=cache-stampede FROM=09`. This copies the files of lesson 09 and applies its solution. Replace its check with your own. When a lesson needs two others, start from the later one and copy the missing module by hand. Do not import from another lesson's folder.

@@ -5,6 +5,13 @@
 ensure_env
 project=$(project_name)
 
+while read -r other_dir; do
+  [ "$other_dir" = "$PWD" ] || [ ! -d "$other_dir" ] || die "Проект $project уже создан из другой папки: $other_dir.
+Удалите его контейнеры, данные останутся: (cd $other_dir && docker compose --profile '*' down)
+Или задайте в $lab_dir/.env другой COMPOSE_PROJECT_NAME и другие порты."
+done < <(docker ps --all --filter "label=com.docker.compose.project=$project" \
+  --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u)
+
 for port in $(docker compose "$@" config | sed -n 's/^ *published: "\([1-9][0-9]*\)"$/\1/p'); do
   owner=$(docker ps --filter "publish=$port" --format \
     '{{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.project.working_dir"}} {{.Names}}' |

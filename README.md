@@ -44,30 +44,30 @@ docker compose exec -T db psql -f /sql/seed.sql
 |---|---|---|
 | 01 | [Baseline: load testing и базовая observability](labs/01-baseline/README.md) | готов |
 | 02 | [Индексы и query plans](labs/02-indexes/README.md) | готов |
-| 03 | [N+1 queries](docs/topics.md#03-n1-queries) | в работе |
-| 04 | [Pagination: offset vs keyset (cursor)](docs/topics.md#04-pagination-offset-vs-keyset-cursor) | в работе |
-| 05 | [Connection pooling](docs/topics.md#05-connection-pooling) | в работе |
-| 06 | [Race conditions: overselling склада](docs/topics.md#06-race-conditions-overselling-склада) | в работе |
-| 07 | [Idempotency](docs/topics.md#07-idempotency) | в работе |
-| 08 | [Stateless scaling и load balancing](docs/topics.md#08-stateless-scaling-и-load-balancing) | в работе |
-| 09 | [Caching: cache-aside и invalidation](docs/topics.md#09-caching-cache-aside-и-invalidation) | в работе |
-| 10 | [Cache stampede (thundering herd) и hot keys](docs/topics.md#10-cache-stampede-thundering-herd-и-hot-keys) | в работе |
-| 11 | [Файлы: object storage, HTTP caching, CDN](docs/topics.md#11-файлы-object-storage-http-caching-cdn) | в работе |
-| 12 | [Next.js: rendering и caching](docs/topics.md#12-nextjs-rendering-и-caching) | в работе |
-| 13 | [Queues и background jobs](docs/topics.md#13-queues-и-background-jobs) | в работе |
-| 14 | [Rate limiting](docs/topics.md#14-rate-limiting) | в работе |
-| 15 | [Search](docs/topics.md#15-search) | в работе |
-| 16 | [Denormalization, materialized views, агрегаты](docs/topics.md#16-denormalization-materialized-views-агрегаты) | в работе |
-| 17 | [Read replicas и replication lag](docs/topics.md#17-read-replicas-и-replication-lag) | в работе |
-| 18 | [Zero-downtime migrations](docs/topics.md#18-zero-downtime-migrations) | в работе |
-| 19 | [Partitioning](docs/topics.md#19-partitioning) | в работе |
-| 20 | [Sharding и consistent hashing](docs/topics.md#20-sharding-и-consistent-hashing) | в работе |
-| 21 | [Timeouts, retries, circuit breaker, graceful degradation](docs/topics.md#21-timeouts-retries-circuit-breaker-graceful-degradation) | в работе |
-| 22 | [Transactional outbox и events](docs/topics.md#22-transactional-outbox-и-events) | в работе |
-| 23 | [Multi-step processes: saga и компенсации](docs/topics.md#23-multi-step-processes-saga-и-компенсации) | в работе |
-| 24 | [Realtime: статус заказа (SSE / WebSocket)](docs/topics.md#24-realtime-статус-заказа-sse--websocket) | в работе |
-| 25 | [Observability 2: distributed tracing, SLO, alerts](docs/topics.md#25-observability-2-distributed-tracing-slo-alerts) | в работе |
-| 26 | [Failover, availability и consistency (CAP)](docs/topics.md#26-failover-availability-и-consistency-cap) | в работе |
+| 03 | [N+1 queries](docs/topics.md#03-n1-queries) | в плане |
+| 04 | [Pagination: offset vs keyset (cursor)](docs/topics.md#04-pagination-offset-vs-keyset-cursor) | в плане |
+| 05 | [Connection pooling](docs/topics.md#05-connection-pooling) | в плане |
+| 06 | [Race conditions: overselling склада](docs/topics.md#06-race-conditions-overselling-склада) | в плане |
+| 07 | [Idempotency](docs/topics.md#07-idempotency) | в плане |
+| 08 | [Stateless scaling и load balancing](docs/topics.md#08-stateless-scaling-и-load-balancing) | в плане |
+| 09 | [Caching: cache-aside и invalidation](docs/topics.md#09-caching-cache-aside-и-invalidation) | в плане |
+| 10 | [Cache stampede (thundering herd) и hot keys](docs/topics.md#10-cache-stampede-thundering-herd-и-hot-keys) | в плане |
+| 11 | [Файлы: object storage, HTTP caching, CDN](docs/topics.md#11-файлы-object-storage-http-caching-cdn) | в плане |
+| 12 | [Next.js: rendering и caching](docs/topics.md#12-nextjs-rendering-и-caching) | в плане |
+| 13 | [Queues и background jobs](docs/topics.md#13-queues-и-background-jobs) | в плане |
+| 14 | [Rate limiting](docs/topics.md#14-rate-limiting) | в плане |
+| 15 | [Search](docs/topics.md#15-search) | в плане |
+| 16 | [Denormalization, materialized views, агрегаты](docs/topics.md#16-denormalization-materialized-views-агрегаты) | в плане |
+| 17 | [Read replicas и replication lag](docs/topics.md#17-read-replicas-и-replication-lag) | в плане |
+| 18 | [Zero-downtime migrations](docs/topics.md#18-zero-downtime-migrations) | в плане |
+| 19 | [Partitioning](docs/topics.md#19-partitioning) | в плане |
+| 20 | [Sharding и consistent hashing](docs/topics.md#20-sharding-и-consistent-hashing) | в плане |
+| 21 | [Timeouts, retries, circuit breaker, graceful degradation](docs/topics.md#21-timeouts-retries-circuit-breaker-graceful-degradation) | в плане |
+| 22 | [Transactional outbox и events](docs/topics.md#22-transactional-outbox-и-events) | в плане |
+| 23 | [Multi-step processes: saga и компенсации](docs/topics.md#23-multi-step-processes-saga-и-компенсации) | в плане |
+| 24 | [Realtime: статус заказа (SSE / WebSocket)](docs/topics.md#24-realtime-статус-заказа-sse--websocket) | в плане |
+| 25 | [Observability 2: distributed tracing, SLO, alerts](docs/topics.md#25-observability-2-distributed-tracing-slo-alerts) | в плане |
+| 26 | [Failover, availability и consistency (CAP)](docs/topics.md#26-failover-availability-и-consistency-cap) | в плане |
 
 ### Как проходит урок
 
@@ -77,7 +77,7 @@ docker compose exec -T db psql -f /sql/seed.sql
 4. Исправьте код в папке урока, запустите `make up` (для одной миграции хватит `make migrate`), затем `make check`.
 5. Ответьте на вопросы для интервью вслух, потом откройте ответы.
 
-Готовое решение лежит в папке `solution` урока. Загляните туда после своей попытки. `make start` вернёт урок к началу: создаст базу заново, а незакоммиченные файлы уберёт в `git stash` и скажет об этом. Закоммиченные правки он не отменяет.
+Готовое решение лежит в папке `solution` урока. Загляните туда после своей попытки. `make start` вернёт урок к началу: создаст базу заново (графики Prometheus и Grafana сохранятся), а незакоммиченные файлы уберёт в `git stash` и скажет об этом. Закоммиченные правки он не отменяет.
 
 ## Команды
 
@@ -107,6 +107,8 @@ docker compose exec -T db psql -f /sql/seed.sql
 | `make test`, `make lint` | тесты на отдельной базе, линтеры и типы | см. ниже |
 
 Профиль данных выбирает урок. Другой можно задать явно: `make seed PROFILE=small` (10 тыс. пользователей, 50 тыс. заказов), `medium` (100 тыс., 500 тыс.) или `full`. Без `make` это `-v profile=small`, а для k6 тогда нужно число пользователей: `USERS=10000 docker compose run --rm k6`. Проверки и числа урока рассчитаны на его профиль.
+
+`make check` сначала убеждается, что запущен последний код из `api/`. Команда Docker этого не делает: после правок в коде сначала выполните `docker compose up -d --wait`.
 
 Файл миграции без `make`:
 

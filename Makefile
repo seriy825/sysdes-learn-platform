@@ -129,13 +129,14 @@ lint: ## Линтеры и проверка типов
 			$(COMPOSE_TEST)-lint run --rm --build --no-deps "$$service" || status=1; \
 		done; $(COMPOSE_TEST)-lint down --rmi local; exit $$status
 
-new-lab: ## Автору: новый урок из здорового приложения, LAB=NN SLUG=name
-	@"$(ROOT)"/scripts/new-lab.sh "$(LAB)" "$(SLUG)"
+new-lab: ## Автору: новый урок, LAB=NN SLUG=name, FROM=NN если он продолжает другой
+	@"$(ROOT)"/scripts/new-lab.sh "$(LAB)" "$(SLUG)" "$(FROM)"
 
 format: ## Автору: отформатировать код API
 	@$(IN_LAB) $(COMPOSE_TEST)-lint run --rm --build --no-deps --user "$$(id -u):$$(id -g)" \
 		-v "$(DIR)/api/src:/app/src" -v "$(DIR)/api/test:/app/test" api-lint \
-		sh -c 'node_modules/.bin/eslint --fix src test; node_modules/.bin/prettier --write src test'
+		sh -c 'node_modules/.bin/eslint --fix src test; node_modules/.bin/prettier --write src test'; \
+		status=$$?; $(COMPOSE_TEST)-lint down --rmi local; exit $$status
 
 solution-patch: ## Автору: сохранить незакоммиченные правки урока как готовое решение
 	@$(SCRIPT)/solution.sh save

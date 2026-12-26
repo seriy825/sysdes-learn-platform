@@ -33,11 +33,16 @@ cleanup() {
 git -C "$root" apply --check "$patch" ||
   die 'solution.patch не накладывается: он устарел или уже применён (make solution-revert).'
 
+uncommitted=$(git status --porcelain -- . ':(exclude)solution' ':(exclude)README.md')
+[ -z "$uncommitted" ] || die "Начало урока отличается от последнего коммита. Закоммитьте или уберите:
+$uncommitted"
+
 others=$(docker ps --filter label=com.docker.compose.service=api --format '{{.Label "com.docker.compose.project"}}' | sort -u | xargs)
 [ -z "$others" ] || echo "Внимание: запущены $others. Они отнимают CPU и искажают замеры."
 
 ensure_env
-COMPOSE_PROJECT_NAME=$(project_name)-verify
+# The checksum of the folder lets two clones verify the same lesson at once.
+COMPOSE_PROJECT_NAME=$(project_name)-verify-$(pwd | cksum | cut -d ' ' -f 1)
 # Port 0 lets Docker choose free ones.
 export COMPOSE_PROJECT_NAME WEB_PORT=0 DB_PORT=0 PROMETHEUS_PORT=0 GRAFANA_PORT=0
 trap cleanup EXIT

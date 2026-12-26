@@ -4,11 +4,14 @@
 
 in_root() { git -C "$root" "$@"; }
 
-# TypeORM names a migration "<Name><timestamp>", its file is "<timestamp>-<Name>.ts". Newest first.
+# TypeORM knows a migration by its class name, which ends with a timestamp. Newest first.
 added_migrations() {
   awk '/^--- /{ added = ($2 == "/dev/null") }
-       /^\+\+\+ /{ if (added && $2 ~ /\/api\/src\/migrations\//) print $2 }' "$root/$patch" |
-    sed 's|.*/||; s|\.ts$||' | sort -r | sed 's|^\([0-9]*\)-\(.*\)$|\2\1|'
+       /^\+\+\+ /{ migration = added && $2 ~ /\/api\/src\/migrations\// }
+       migration && match($0, /^\+export (default )?class [A-Za-z0-9_]+/) {
+         name = substr($0, 1, RLENGTH); sub(/.* /, "", name)
+         print substr(name, length(name) - 12), name
+       }' "$root/$patch" | sort -r | cut -d ' ' -f 2
 }
 
 [ "$1" = save ] || [ -s "$root/$patch" ] || die "Готового решения пока нет: $patch."
