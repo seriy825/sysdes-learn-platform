@@ -1,0 +1,24 @@
+diff --git a/labs/02-indexes/api/src/migrations/1767225600000-IndexOrdersForLatestList.ts b/labs/02-indexes/api/src/migrations/1767225600000-IndexOrdersForLatestList.ts
+new file mode 100644
+index 0000000..f63185e
+--- /dev/null
++++ b/labs/02-indexes/api/src/migrations/1767225600000-IndexOrdersForLatestList.ts
+@@ -0,0 +1,18 @@
++import { MigrationInterface, QueryRunner } from 'typeorm';
++
++export class IndexOrdersForLatestList1767225600000 implements MigrationInterface {
++  async up(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(`
++      CREATE INDEX orders_user_id_created_at_id_idx
++        ON orders (user_id, created_at DESC, id DESC)
++    `);
++    await queryRunner.query(`
++      CREATE INDEX order_items_order_id_idx ON order_items (order_id)
++    `);
++  }
++
++  async down(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(`DROP INDEX order_items_order_id_idx`);
++    await queryRunner.query(`DROP INDEX orders_user_id_created_at_id_idx`);
++  }
++}
