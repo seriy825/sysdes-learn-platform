@@ -40,7 +40,25 @@ services:
       lb: { condition: service_healthy }
 ```
 
-The browser still talks only to web. nginx finds new and recreated replicas by itself through Docker DNS. The `X-Upstream` header and the `docker compose logs lb` log show which replica answered. To send k6 and `make check` through the load balancer too, set `BASE_URL: http://lb:3000` for the `k6` service and `API_URL: http://lb:3000` for the `tools` service. For another balancing algorithm, copy `nginx.conf` to the lesson and mount it in `volumes` at the same path.
+The browser still talks only to web. nginx finds new and recreated replicas by itself through Docker DNS. The `X-Upstream` header and the `docker compose logs lb` log show which replica answered. To send k6 and `make check` through the load balancer too, set `BASE_URL: http://lb:3000` for the `k6` service and `API_URL: http://lb:3000` for the `tools` service.
+
+What nginx does with a request:
+
+- **WebSocket** upgrades pass through. A connection without data from the API for 60 s is closed, so let the server ping more often than that.
+- **Bodies** up to 10 MB are accepted, larger ones get 413. The API has its own limit: 100 kB for JSON, the default of Express.
+- **Responses** are buffered: nginx may hold a part back until it has more. For a stream, for example Server-Sent Events, send the response header `X-Accel-Buffering: no`; it switches buffering off for this response only. If the stream goes through `web`, add `Cache-Control: no-cache, no-transform`, otherwise the compression of Next.js holds it back.
+- **A failed replica**: GET is repeated on another one, a POST that was already sent is not and ends in 502. A GET can still get 502 if the list of replicas changes during its retry, which is rare. After 3 failures within 1 s a replica gets no requests for 1 s.
+
+For other limits or another balancing algorithm, copy `nginx.conf` to the lesson, change the copy and mount it at the same path; it replaces the one of the block:
+
+```yaml
+  lb:
+    extends: { file: ../../base/blocks/lb/compose.yml, service: lb }
+    volumes:
+      - ./lb/nginx.conf:/etc/nginx/nginx.conf:ro
+```
+
+After a change of the file: `docker compose restart lb`.
 
 ## toxiproxy: a slow or unstable network
 
