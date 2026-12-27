@@ -22,8 +22,12 @@ const ANSWER_TIMEOUT_MS = 20_000;
 const RECOVERY_MS = 11_000;
 /** Parallel requests are held this long at a locked product, so that they really overlap. */
 const OVERLAP_MS = 500;
-/** The slow attempt takes longer than those 10 s, so whoever takes over a dead attempt tries it. */
-const SLOW = { repeats: 8, intervalMs: 1_500 };
+/**
+ * The last repeat goes out after 12.25 s, later than any takeover that the recovery steps accept.
+ * So whoever takes over a dead attempt also tries it with this slow one.
+ */
+const SLOW = { repeats: 8, intervalMs: 1_750 };
+const SLOW_SECONDS = (SLOW.repeats * SLOW.intervalMs) / 1000;
 /** The API process that the check starts for itself, the third copy, to kill it. */
 const OWN_API = { index: 2, port: '3100', metricsPort: '9465', startTimeoutMs: 30_000 };
 const TEST_NAME = 'idempotency-check';
@@ -158,7 +162,8 @@ async function runSteps(
 
   const results: CheckResult[] = [];
   for (const { title, hint, run } of steps) {
-    console.log(`Checking: ${title}${run === slowAttempt ? ' (takes 12 seconds)' : ''}...`);
+    const duration = run === slowAttempt ? ` (takes ${SLOW_SECONDS} seconds)` : '';
+    console.log(`Checking: ${title}${duration}...`);
     const { signal } = shop.stop;
     const outcome = signal.aborted
       ? { passed: false, detail: `Not checked. ${messageOf(signal.reason)}` }
@@ -334,7 +339,7 @@ async function slowAttempt(shop: TestShop): Promise<Outcome> {
   const sold = await shop.countSold(purchase);
   return {
     passed: wrong.length === 0 && orders === 1 && sold === 1,
-    detail: `The first attempt took ${(SLOW.repeats * SLOW.intervalMs) / 1000} s, meanwhile ${SLOW.repeats} repeats went to the other copy: orders ${orders}, expected 1, items taken from stock ${sold}, ${describeWrong(wrong)}.`,
+    detail: `The first attempt took ${SLOW_SECONDS} s, meanwhile ${SLOW.repeats} repeats went to the other copy: orders ${orders}, expected 1, items taken from stock ${sold}, ${describeWrong(wrong)}.`,
   };
 }
 

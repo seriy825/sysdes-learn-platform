@@ -52,7 +52,7 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 6. the same key with other content gets 422 and creates nothing: another product, another quantity in any line, a line added or removed, also when two different requests arrive at once;
 7. a key belongs to one user and one purchase: the same key of another user, and a new key with the same content, are new orders;
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
-9. a slow first attempt and its repeats create one order. The check makes the attempt wait 12 seconds, and meanwhile the client repeats against the other copy;
+9. a slow first attempt and its repeats create one order. The check makes the attempt wait 14 seconds, and meanwhile the client repeats against the other copy;
 10. the API process dies before the order is saved: a repeat to another copy creates the order at the latest 10 seconds later;
 11. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order.
 
