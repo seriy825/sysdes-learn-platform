@@ -149,6 +149,11 @@ async function runSteps(
       run: slowAttempt,
     },
     {
+      title: 'The first attempt fails with an unexpected error: a repeat creates the order',
+      hint: 'The API lost its database connection in the middle of the first attempt, but its code went on running. What does the server remember about an attempt that failed like this, and does the repeat still get its chance?',
+      run: connectionLost,
+    },
+    {
       title: 'The API process dies before the order is saved: a repeat creates the order',
       hint: 'The process was killed in the middle of the first attempt, so none of its code could run any more. What did the attempt leave in the database, and what does the repeat make of it?',
       run: killedBeforeCommit,
@@ -243,7 +248,7 @@ async function otherContent(shop: TestShop): Promise<Outcome> {
   const purchase = await shop.newPurchase();
   const [a, b, c] = [
     { productId: await shop.addProduct(), quantity: 1 },
-    { productId: await shop.addProduct(), quantity: 1 },
+    { productId: await shop.addProduct(), quantity: 2 },
     { productId: await shop.addProduct(), quantity: 1 },
   ];
 
@@ -251,7 +256,11 @@ async function otherContent(shop: TestShop): Promise<Outcome> {
   const first = await shop.buyFirst(0, original);
   const changed = {
     'first line changed': [{ ...a, quantity: 2 }, b],
-    'last line changed': [a, { ...b, quantity: 2 }],
+    'last line changed': [a, { ...b, quantity: 1 }],
+    'quantities exchanged': [
+      { ...a, quantity: b.quantity },
+      { ...b, quantity: a.quantity },
+    ],
     'another product': [a, c],
     'line added': [a, b, c],
     'line removed': [a],
@@ -343,6 +352,23 @@ async function slowAttempt(shop: TestShop): Promise<Outcome> {
   };
 }
 
+async function connectionLost(shop: TestShop): Promise<Outcome> {
+  const purchase = await shop.newPurchase();
+  let attempt: Promise<Answer> | undefined;
+  await shop.whileLocked(purchase, async (lockOwner) => {
+    attempt = shop.buy(0, purchase);
+    await shop.endSessions(await shop.waitForBlockedBy(lockOwner));
+  });
+  const first = await attempt!;
+  // The same copy: it is alive, so it must also get over the error itself.
+  const { repeat, passed, detail } = await repeatOfBroken(shop, purchase);
+  return {
+    // The API may also try again by itself. Then the first attempt already returns the order.
+    passed: passed && (isOutcomeUnknown(first) || isSame(first, repeat)),
+    detail: `The first attempt lost its database connection and got ${describe(first)}. ${detail}`,
+  };
+}
+
 async function killedBeforeCommit(shop: TestShop): Promise<Outcome> {
   const purchase = await shop.newPurchase();
   await whileOwnApiRuns(shop, purchase, async ({ kill }) => {
@@ -355,7 +381,7 @@ async function killedBeforeCommit(shop: TestShop): Promise<Outcome> {
     });
     await shop.waitForEndOf(sessions);
   });
-  return repeatOfKilled(shop, purchase);
+  return repeatOfBroken(shop, purchase);
 }
 
 async function killedAfterCommit(shop: TestShop): Promise<Outcome> {
@@ -367,10 +393,13 @@ async function killedAfterCommit(shop: TestShop): Promise<Outcome> {
     await kill();
     await attempt;
   });
-  return repeatOfKilled(shop, purchase);
+  return repeatOfBroken(shop, purchase);
 }
 
-async function repeatOfKilled(shop: TestShop, purchase: Purchase): Promise<Outcome> {
+async function repeatOfBroken(
+  shop: TestShop,
+  purchase: Purchase,
+): Promise<Outcome & { repeat: Answer }> {
   const left = await shop.countOrders(purchase);
   const startedAt = performance.now();
   const repeat = await shop.buyUntilKnown(0, purchase);
@@ -378,8 +407,9 @@ async function repeatOfKilled(shop: TestShop, purchase: Purchase): Promise<Outco
   const orders = await shop.countOrders(purchase);
   const sold = await shop.countSold(purchase);
   return {
+    repeat,
     passed: repeat.status === 201 && orders === 1 && sold === 1,
-    detail: `Orders left by the killed attempt: ${left}. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
+    detail: `Orders left by the first attempt: ${left}. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
   };
 }
 
@@ -568,8 +598,7 @@ class TestShop {
     const deadline = performance.now() + RECOVERY_MS;
     for (;;) {
       const answer = await this.buy(copy, purchase);
-      const isUnknown = answer.status === 0 || answer.status >= 500 || isInProgress(answer);
-      if (!isUnknown || performance.now() > deadline) return answer;
+      if (!isOutcomeUnknown(answer) || performance.now() > deadline) return answer;
       await this.pause(200);
     }
   }
@@ -620,6 +649,12 @@ class TestShop {
     throw new Error('The purchase did not try to change the stock of its product.');
   }
 
+  async endSessions(sessions: number[]): Promise<void> {
+    await this.dataSource.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [
+      sessions,
+    ]);
+  }
+
   /** The session of a killed client lives until its statement gets the lock. */
   async waitForEndOf(sessions: number[]): Promise<void> {
     const deadline = performance.now() + ANSWER_TIMEOUT_MS;
@@ -652,6 +687,9 @@ function isInProgress(answer: Answer): boolean {
   const code = errorCode(answer);
   return answer.status === 409 && code !== undefined && code !== 'OUT_OF_STOCK';
 }
+
+const isOutcomeUnknown = (answer: Answer): boolean =>
+  answer.status === 0 || answer.status >= 500 || isInProgress(answer);
 
 function describe(answer: Answer): string {
   if (answer.status === 0) return 'no answer';

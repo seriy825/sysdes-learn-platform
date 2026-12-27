@@ -32,7 +32,7 @@ The contract of the header:
 - The same key with different content gets 422, and nothing is created.
 - A repeat that arrives while the first request is still being processed may wait and get the answer of the first one. Or it gets 409 with a `code` other than `OUT_OF_STOCK`, and the client tries again.
 - There is one order per key, also when the first attempt is slow. A repeat may take over an attempt only if the slow one can then no longer create an order.
-- If the first attempt broke midway and created nothing, a repeat with the same key creates the order, at the latest 10 seconds later.
+- If the first attempt broke midway and created nothing, because the server failed with a 5xx or died, a repeat with the same key creates the order, at the latest 10 seconds later.
 - The server remembers a key for at least 24 hours.
 - Requests without the header work as before, for old clients. A new key with the same content is a new order: customers do buy the same thing twice.
 
@@ -49,12 +49,13 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 3. a repeat after a lost answer returns the first order: 50 purchases, each sent twice, give 50 orders, the same status and body, and the stock is taken once. One of the keys has 255 characters;
 4. the same when the repeat reaches the other copy of the API;
 5. parallel repeats create one order: 5 keys, each sent 20 times at once. Every answer is the order or 409 "still in progress", and a later repeat returns the order;
-6. the same key with other content gets 422 and creates nothing: another product, another quantity in any line, a line added or removed, also when two different requests arrive at once;
+6. the same key with other content gets 422 and creates nothing: another product, another quantity in any line, quantities exchanged between two lines, a line added or removed, also when two different requests arrive at once;
 7. a key belongs to one user and one purchase: the same key of another user, and a new key with the same content, are new orders;
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
 9. a slow first attempt and its repeats create one order. The check makes the attempt wait 14 seconds, and meanwhile the client repeats against the other copy;
-10. the API process dies before the order is saved: a repeat to another copy creates the order at the latest 10 seconds later;
-11. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order.
+10. the first attempt loses its database connection before the order is saved, and the API lives on: whatever error the client got, a repeat creates the order at the latest 10 seconds later;
+11. the API process dies before the order is saved: a repeat to another copy creates the order at the latest 10 seconds later;
+12. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order.
 
 For the last two the check starts an API process of its own and kills it. The check cannot wait for 24 hours, so it does not test how long you keep the keys.
 
@@ -215,7 +216,7 @@ Disabling the button after a click is good UI, but no protection: it does not he
 
 ## Resources
 
-- [Idempotent requests](https://docs.stripe.com/api/idempotent_requests), Stripe documentation: a contract used in production. API v1 allows keys of up to 255 characters, removes them after at least 24 hours and compares the parameters
+- [Idempotent requests](https://docs.stripe.com/api/idempotent_requests), Stripe documentation: a contract used in production. API v1 allows keys of up to 255 characters, removes them after at least 24 hours and compares the parameters. One difference to our contract: it also saves errors, even a 500, and returns them to every repeat. With us a broken attempt can be repeated with the same key
 - [The Idempotency-Key HTTP Header Field](https://datatracker.ietf.org/doc/draft-ietf-httpapi-idempotency-key-header-09), IETF draft, version 09, not an RFC: 400 for a missing key, 422 for another payload, 409 while the first request is in progress. It defines the value as a quoted string, while Stripe sends it without quotes. Our API takes the value as it is
 - [Index Uniqueness Checks](https://www.postgresql.org/docs/18/index-unique-checks.html), PostgreSQL documentation: what happens when two transactions insert the same key
 - [Transaction Isolation](https://www.postgresql.org/docs/18/transaction-iso.html), PostgreSQL documentation: what a statement sees at Read Committed

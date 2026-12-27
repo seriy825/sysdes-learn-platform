@@ -67,7 +67,9 @@ CREATE TABLE idempotency_keys (
 | the same, with a `catch` that deletes the key when the order fails | it helps against errors, but in a killed process no `catch` runs, and the key stays |
 | a claimed key that another request may take over after some seconds, without a check at the end | the first attempt was slow, not dead: both finish, and there are two orders |
 | the order is saved first, then the key or the answer in a second step | the process dies between the two steps, and the repeat creates a second order. A claim that expires only delays this |
+| every answer is saved under the key, also a 500 | one lost database connection, and all repeats get the old error, although no order exists. Stripe's contract allows this, ours does not |
 | the content is not compared | a client that uses a key twice is told that its second order was placed |
+| only the products and the total number of items are compared | two quantities are exchanged, and the client gets the old order back |
 | only the first line of the order is compared | the client adds a product and gets the old order back |
 | the key is looked up or saved after the stock check | a repeat for the last item gets `OUT_OF_STOCK`, although the customer has bought it |
 
@@ -80,7 +82,7 @@ CREATE TABLE idempotency_keys (
 ## The price and the limits
 
 - **A waiting repeat holds a connection from the pool.** The pool of one copy has 10 connections. While 10 requests with one key waited on it, held up by a product row that we locked for 4 seconds, `GET /api/health` on that copy took 2.8 s instead of 3 ms. An order normally takes milliseconds, so this is acceptable here. If the work is long, answer 409 instead.
-- **A refused attempt leaves no key.** After `OUT_OF_STOCK` the same key may succeed later, because the refusal is rolled back together with the key. Stripe API v1 decides differently: it saves the result of every request whose execution has begun, also a 500, and returns it to every repeat ([documentation](https://docs.stripe.com/api/idempotent_requests)). That is easier to predict, but the client needs a new key to try again.
+- **A refused attempt leaves no key.** After `OUT_OF_STOCK` the same key may succeed later, because the refusal is rolled back together with the key. Stripe API v1 decides differently: it saves the result of every request whose execution has begun, also a 500, and returns it to every repeat ([documentation](https://docs.stripe.com/api/idempotent_requests)). That is easier to predict, but the client needs a new key to try again. Our contract allows saving a refusal like `OUT_OF_STOCK`, but not a 500: a repeat after a broken attempt has to create the order.
 - **After 24 hours** the same key is a new purchase.
 - **Only the database is covered.** A call to a payment provider or an e-mail is not part of the transaction and does not roll back. Such a call needs its own idempotency key.
 
