@@ -59,6 +59,7 @@ All of these passed the check:
 These looked like solutions but failed the check:
 
 - a mutex in Node: every copy of the API has its own;
+- one lock per basket, for example an advisory lock on the list of product ids, or a lock on only one product of the order: an order for A and an order for A and B take different locks and do not see each other. The lock must cover every product that the order changes;
 - `stock = stock - n` without a condition: the constraint stops it, but the buyer gets a 500 instead of a 409;
 - optimistic locking or a stricter isolation level without retries, or with only 3: buyers are turned away while there is stock;
 - a conditional `UPDATE` in the order of the request: deadlocks. Answering a deadlock with `OUT_OF_STOCK` does not help: buyers are turned away while there is stock;

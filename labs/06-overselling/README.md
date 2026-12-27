@@ -10,10 +10,10 @@ A sale: 500 buyers order the same product at the same moment, one piece each. Th
 |---|---|---|
 | orders accepted (201) | 100 | 500 |
 | orders refused (409) | 400 | 0 |
-| stock after the sale | 0 | 38-61 |
+| stock after the sale | 0 | 33-61 |
 | pieces sold that the shop never had | 0 | 400 |
 
-Conditions: 21 runs, all with the same number of orders accepted, seed profile `small`, database limited to 2 CPU and 2 GB, one API container with 1 CPU and 10 database connections, a machine with 4 CPU. The remaining stock differs from run to run. All 500 orders took 1.5-2.8 s.
+Conditions: about 50 runs in several sessions, every one with 500 orders accepted, seed profile `small`, database limited to 2 CPU and 2 GB, one API container with 1 CPU and 10 database connections, a machine with 4 CPU. The remaining stock is random, so yours may also be a little outside the range. All 500 orders took 1.4-2.8 s.
 
 No request failed, and the stock column looks valid: it is not even zero. The table has the constraint `CHECK (stock >= 0)`, and it reported nothing. When the orders come one after another, everything is correct, and `make test` is green.
 
@@ -44,7 +44,7 @@ After a code change, run `make up`, then `make check`.
 
 - 500 parallel orders for 100 pieces: exactly 100 are accepted, 400 are refused with 409 `OUT_OF_STOCK`, the stock is 0;
 - as many pieces as the buyers want: nobody is refused;
-- two products in one order, listed in a different sequence by different buyers, one of them runs short: exactly as many orders are accepted as the scarcer product allows, the others are refused with 409 `OUT_OF_STOCK`. No 5xx, an order takes both products or none, and the stock goes down by exactly the pieces in the orders;
+- mixed orders at the same time: some buyers want one product, others the same product together with a second one, listed in either sequence. Exactly as many orders are accepted as the scarcer product allows, the others are refused with 409 `OUT_OF_STOCK`. No 5xx, an order takes all its products or none, and the stock goes down by exactly the pieces in the orders;
 - creating an order still works.
 
 The check creates its own products and buyers and deletes them at the end.
@@ -110,9 +110,10 @@ Choose one. The PostgreSQL pages in the resources describe the behavior you need
 </details>
 
 <details>
-<summary>Hint 5: it no longer oversells, but the check does not pass</summary>
+<summary>Hint 5: the first scenarios pass, but mixed orders do not</summary>
 
-- **5xx in the scenario with two products.** Look for `deadlock detected` in `docker compose logs api`. One order holds A and waits for B, another holds B and waits for A. What if everybody took them in the same order?
+- **The shop still oversells.** Take an order for A and an order for A and B that arrive together. At which moment does one of them notice the other? Is it early enough, whichever product comes first?
+- **5xx.** Look for `deadlock detected` in `docker compose logs api`. One order holds A and waits for B, another holds B and waits for A. What if everybody took them in the same order?
 - **Buyers are refused although there is stock.** A conflict with another order is not a shortage, and neither is a deadlock. Try again, and more than a few times: see the measurements below.
 - **The stock went down more than the orders contain.** An order took the first product, failed on the second one and did not give the first one back.
 
