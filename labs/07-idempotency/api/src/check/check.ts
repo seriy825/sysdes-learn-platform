@@ -2,9 +2,11 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { resolve4 } from 'node:dns/promises';
 import { once } from 'node:events';
+import { type AddressInfo, connect, createServer, type Socket } from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { DataSource } from 'typeorm';
+import { loadConfig } from '../config/config.js';
 import type { CreateOrderItemDto } from '../orders/create-order.dto.js';
 import { Order } from '../orders/order.entity.js';
 import { Product } from '../products/product.entity.js';
@@ -14,15 +16,24 @@ import { type CheckContext, checkOrderCreation, countUsers } from './lib/shop.js
 const PURCHASES = 50;
 const PARALLEL = { keys: 5, requests: 20 };
 const STOCK = 100_000;
-/** After this time the API is considered stuck, not slow. */
-const ANSWER_TIMEOUT_MS = 15_000;
+/** After this time the API is considered stuck, not slow. Longer than the slow attempt below. */
+const ANSWER_TIMEOUT_MS = 20_000;
 /** The contract allows 10 s to recover from an attempt that broke midway. One more for the way. */
 const RECOVERY_MS = 11_000;
 /** Parallel requests are held this long at a locked product, so that they really overlap. */
 const OVERLAP_MS = 500;
-/** Where the check runs an API process of its own, the third copy, to kill it. */
+/** The slow attempt takes longer than those 10 s, so whoever takes over a dead attempt tries it. */
+const SLOW = { repeats: 8, intervalMs: 1_500 };
+/** The API process that the check starts for itself, the third copy, to kill it. */
 const OWN_API = { index: 2, port: '3100', metricsPort: '9465', startTimeoutMs: 30_000 };
 const TEST_NAME = 'idempotency-check';
+
+/** What a client sends, the same in every repeat. */
+interface Purchase {
+  userId: number;
+  key: string | null;
+  items: CreateOrderItemDto[];
+}
 
 interface Answer {
   /** 0 when no answer came at all. */
@@ -32,13 +43,30 @@ interface Answer {
 
 type Outcome = Pick<CheckResult, 'passed' | 'detail'>;
 
-/** Buying with one key gives one order, however often and wherever the request is repeated. */
+interface Step {
+  title: string;
+  hint: string;
+  run: (shop: TestShop) => Promise<Outcome>;
+}
+
+/** Buying with one key gives one order, however often, when and wherever the request is repeated. */
 export async function runChecks(context: CheckContext): Promise<CheckReport> {
   await countUsers(context);
   const { hostname, port } = new URL(context.apiUrl);
   const addresses = await resolve4(hostname);
   const [first, second] = addresses.map((address) => `http://${address}:${port}`);
   if (!first || !second) throw new Error('This lesson needs two copies of the API. Run make up.');
+
+  const interruption = new Error('The check was interrupted.');
+  const shop = new TestShop(context.dataSource, [
+    first,
+    second,
+    `http://127.0.0.1:${OWN_API.port}`,
+  ]);
+  // Not `once`: a second Ctrl+C must not stop the cleanup.
+  process.on('SIGINT', () => {
+    shop.stop.abort(interruption);
+  });
 
   // Foreign keys are not enforced here, so the test rows can be deleted whatever refers to them.
   const cleaner = await new DataSource({
@@ -47,19 +75,13 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   }).initialize();
   try {
     await removeTestData(cleaner, addresses);
-    try {
-      const shop = new TestShop(context.dataSource, [
-        first,
-        second,
-        `http://127.0.0.1:${OWN_API.port}`,
-      ]);
-      const creation = () => checkOrderCreation({ ...context, dataSource: cleaner });
-      return { results: await runSteps(shop, creation) };
-    } finally {
-      await removeTestData(cleaner, addresses);
-    }
+    const results = await runSteps(shop, () =>
+      checkOrderCreation({ ...context, dataSource: cleaner }),
+    );
+    if (shop.stop.signal.reason === interruption) throw interruption;
+    return { results };
   } finally {
-    await cleaner.destroy();
+    await removeTestData(cleaner, addresses).finally(() => cleaner.destroy());
   }
 }
 
@@ -67,63 +89,80 @@ async function runSteps(
   shop: TestShop,
   creation: () => Promise<CheckResult>,
 ): Promise<CheckResult[]> {
-  const steps: [title: string, hint: string, run: () => Promise<Outcome>][] = [
-    [
-      'Creating an order works',
-      'Writing is broken or the data does not match. Look at docker compose logs api and at your migrations.',
-      creation,
-    ],
-    [
-      'Without a key every request is a new order',
-      'Old clients do not send the header, and for them nothing may change.',
-      () => withoutKey(shop),
-    ],
-    [
-      'A repeat after a lost answer returns the first order',
-      'The client sent the same key twice. How can the server know that it has seen this key, and what did it answer then?',
-      () => repeats(shop),
-    ],
-    [
-      'A repeat that reaches the other copy of the API returns the first order',
-      'The API runs in two copies. What do they share?',
-      () => repeatsOnOtherCopy(shop),
-    ],
-    [
-      'Parallel repeats create one order',
-      'Several requests look at the same moment, and none of them sees the others yet. Who can decide which one is first?',
-      () => parallelRepeats(shop),
-    ],
-    [
-      'The same key with other content is refused with 422',
-      'A known key does not prove that it is the same purchase. What else has to match, also when both requests arrive together?',
-      () => otherContent(shop),
-    ],
-    [
-      'A key belongs to one user and one purchase',
-      'Two users may send the same key, and one user may buy the same thing again with a new key.',
-      () => scopeOfKey(shop),
-    ],
-    [
-      'Repeats for the last item in stock return the order',
-      'The first attempt took the last item. In what order does the server ask its questions when the repeat arrives?',
-      () => lastItem(shop),
-    ],
-    [
-      'After the API process died midway a repeat creates the order',
-      'The process was killed in the middle of the first attempt, so none of its code could run any more. What did the attempt leave in the database, and what does the repeat make of it?',
-      () => killedAttempt(shop),
-    ],
+  let everyRequestIsNew = false;
+  const steps: Step[] = [
+    {
+      title: 'Without a key every request is a new order',
+      hint: 'Old clients do not send the header, and for them nothing may change.',
+      run: async () => {
+        const outcome = await withoutKey(shop);
+        everyRequestIsNew = outcome.passed;
+        return outcome;
+      },
+    },
+    {
+      title: 'Creating an order works',
+      hint: 'Writing is broken or the data does not match. Look at docker compose logs api and at your migrations.',
+      // It buys as a demo user and deletes the order it gets, which must not be an older one.
+      run: async () =>
+        everyRequestIsNew
+          ? creation()
+          : { passed: false, detail: 'Not checked, because the check above did not pass.' },
+    },
+    {
+      title: 'A repeat after a lost answer returns the first order',
+      hint: 'The client sent the same key twice. How can the server know that it has seen this key, and what did it answer then?',
+      run: repeats,
+    },
+    {
+      title: 'A repeat that reaches the other copy of the API returns the first order',
+      hint: 'The API runs in two copies. What do they share?',
+      run: repeatsOnOtherCopy,
+    },
+    {
+      title: 'Parallel repeats create one order',
+      hint: 'Several requests look at the same moment, and none of them sees the others yet. Who can decide which one is first?',
+      run: parallelRepeats,
+    },
+    {
+      title: 'The same key with other content is refused with 422',
+      hint: 'A known key does not prove that it is the same purchase. What else has to match, in every line of the order, also when both requests arrive together?',
+      run: otherContent,
+    },
+    {
+      title: 'A key belongs to one user and one purchase',
+      hint: 'Two users may send the same key, and one user may buy the same thing again with a new key.',
+      run: scopeOfKey,
+    },
+    {
+      title: 'Repeats for the last item in stock return the order',
+      hint: 'The first attempt took the last item. In what order does the server ask its questions when the repeat arrives?',
+      run: lastItem,
+    },
+    {
+      title: 'A slow first attempt and its repeats create one order',
+      hint: 'The first attempt was slow, not dead. If a repeat takes over the purchase, what stops the slow attempt from finishing it too?',
+      run: slowAttempt,
+    },
+    {
+      title: 'The API process dies before the order is saved: a repeat creates the order',
+      hint: 'The process was killed in the middle of the first attempt, so none of its code could run any more. What did the attempt leave in the database, and what does the repeat make of it?',
+      run: killedBeforeCommit,
+    },
+    {
+      title: 'The API process dies right after the order is saved: a repeat returns the order',
+      hint: 'The order was in the database, but the process could not do anything after that. How can the repeat find out that this key already has an order?',
+      run: killedAfterCommit,
+    },
   ];
 
   const results: CheckResult[] = [];
-  for (const [title, hint, run] of steps) {
-    console.log(`Checking: ${title}...`);
-    const outcome = shop.stuck
-      ? { passed: false, detail: 'Not checked, because the API stopped answering before.' }
-      : await run().catch((error: unknown) => ({
-          passed: false,
-          detail: error instanceof Error ? error.message : String(error),
-        }));
+  for (const { title, hint, run } of steps) {
+    console.log(`Checking: ${title}${run === slowAttempt ? ' (takes 12 seconds)' : ''}...`);
+    const { signal } = shop.stop;
+    const outcome = signal.aborted
+      ? { passed: false, detail: `Not checked. ${messageOf(signal.reason)}` }
+      : await run(shop).catch((error: unknown) => ({ passed: false, detail: messageOf(error) }));
     results.push({ title, hint, passed: outcome.passed, detail: outcome.detail });
   }
   console.log();
@@ -131,34 +170,27 @@ async function runSteps(
 }
 
 async function withoutKey(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const items = [{ productId: await shop.addProduct(), quantity: 1 }];
-  const first = await shop.buy(0, userId, null, items);
-  const second = await shop.buy(0, userId, null, items);
-  const orders = await shop.countOrders(userId);
+  const purchase = { ...(await shop.newPurchase()), key: null };
+  const answers = [await shop.buy(0, purchase), await shop.buy(0, purchase)];
+  const orders = await shop.countOrders(purchase);
   return {
-    passed: first.status === 201 && second.status === 201 && orders === 2,
-    detail: `Two equal requests without a key: answers ${describe(first)} and ${describe(second)}, orders: ${orders}, expected 2.`,
+    passed: answers.every(({ status }) => status === 201) && orders === 2,
+    detail: `Two equal requests without a key: answers ${answers.map(describe).join(' and ')}, orders: ${orders}, expected 2.`,
   };
 }
 
 async function repeats(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const productId = await shop.addProduct();
-  const otherId = await shop.addProduct();
-  const items = [
-    { productId: otherId, quantity: 2 },
-    { productId, quantity: 1 },
-  ];
+  const purchase = await shop.newPurchase();
+  purchase.items.push({ productId: await shop.addProduct(), quantity: 2 });
   let same = 0;
   for (let index = 0; index < PURCHASES; index += 1) {
     // One key has the maximum length that the contract allows.
     const key = index === 0 ? newKey().padEnd(255, '-') : newKey();
-    const first = await shop.buyFirst(index % 2, userId, key, items);
-    if (isSame(await shop.buy(index % 2, userId, key, items), first)) same += 1;
+    const first = await shop.buyFirst(index % 2, { ...purchase, key });
+    if (isSame(await shop.buy(index % 2, { ...purchase, key }), first)) same += 1;
   }
-  const orders = await shop.countOrders(userId);
-  const sold = STOCK - (await shop.stockOf(productId));
+  const orders = await shop.countOrders(purchase);
+  const sold = await shop.countSold(purchase);
   return {
     passed: same === PURCHASES && orders === PURCHASES && sold === PURCHASES,
     detail: `${PURCHASES} purchases, each sent twice: orders ${orders}, items taken from stock ${sold}, repeats with the first status and body ${same}.`,
@@ -166,15 +198,14 @@ async function repeats(shop: TestShop): Promise<Outcome> {
 }
 
 async function repeatsOnOtherCopy(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const items = [{ productId: await shop.addProduct(), quantity: 1 }];
+  const purchase = await shop.newPurchase();
   let same = 0;
   for (const copy of [0, 1]) {
     const key = newKey();
-    const first = await shop.buyFirst(copy, userId, key, items);
-    if (isSame(await shop.buy(1 - copy, userId, key, items), first)) same += 1;
+    const first = await shop.buyFirst(copy, { ...purchase, key });
+    if (isSame(await shop.buy(1 - copy, { ...purchase, key }), first)) same += 1;
   }
-  const orders = await shop.countOrders(userId);
+  const orders = await shop.countOrders(purchase);
   return {
     passed: same === 2 && orders === 2,
     detail: `2 purchases, first sent to one copy, then to the other: orders ${orders}, repeats with the first status and body ${same}.`,
@@ -182,29 +213,21 @@ async function repeatsOnOtherCopy(shop: TestShop): Promise<Outcome> {
 }
 
 async function parallelRepeats(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const productId = await shop.addProduct();
-  const items = [{ productId, quantity: 1 }];
-  const attempts = Array.from({ length: PARALLEL.keys }, () => ({
-    key: newKey(),
-    sent: [] as Promise<Answer>[],
-  }));
-  await shop.whileLocked([productId], async () => {
-    for (let index = 0; index < PARALLEL.requests; index += 1) {
-      for (const { key, sent } of attempts) sent.push(shop.buy(index % 2, userId, key, items));
-    }
-    await sleep(OVERLAP_MS);
-  });
+  const purchase = await shop.newPurchase();
+  const keys = Array.from({ length: PARALLEL.keys }, newKey);
+  const answers = await shop.buyAtOnce(
+    Array.from({ length: PARALLEL.requests }, (_, index) =>
+      keys.map((key) => ({ copy: index % 2, purchase: { ...purchase, key } })),
+    ).flat(),
+  );
 
   const wrong: Answer[] = [];
-  for (const { key, sent } of attempts) {
-    const answers = await Promise.all(sent);
-    const later = await shop.buyUntilKnown(0, userId, key, items);
-    if (later.status !== 201) wrong.push(later);
-    wrong.push(...answers.filter((answer) => !isSame(answer, later) && !isInProgress(answer)));
+  for (const [index, key] of keys.entries()) {
+    const own = answers.filter((_, position) => position % keys.length === index);
+    wrong.push(...(await shop.findWrongAnswers(own, { ...purchase, key })));
   }
-  const orders = await shop.countOrders(userId);
-  const sold = STOCK - (await shop.stockOf(productId));
+  const orders = await shop.countOrders(purchase);
+  const sold = await shop.countSold(purchase);
   return {
     passed: wrong.length === 0 && orders === PARALLEL.keys && sold === PARALLEL.keys,
     detail: `${PARALLEL.keys} keys, each sent ${PARALLEL.requests} times at once to both copies: orders ${orders}, items taken from stock ${sold}, ${describeWrong(wrong)}.`,
@@ -212,62 +235,64 @@ async function parallelRepeats(shop: TestShop): Promise<Outcome> {
 }
 
 async function otherContent(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const productIds = [await shop.addProduct(), await shop.addProduct()] as const;
-  const [items, otherProduct] = productIds.map((productId) => [{ productId, quantity: 1 }]) as [
-    CreateOrderItemDto[],
-    CreateOrderItemDto[],
+  const purchase = await shop.newPurchase();
+  const [a, b, c] = [
+    { productId: await shop.addProduct(), quantity: 1 },
+    { productId: await shop.addProduct(), quantity: 1 },
+    { productId: await shop.addProduct(), quantity: 1 },
   ];
 
-  const key = newKey();
-  const first = await shop.buyFirst(0, userId, key, items);
-  const otherQuantity = [{ productId: productIds[0], quantity: 2 }];
-  const refusals = [
-    await shop.buy(0, userId, key, otherQuantity),
-    await shop.buy(1, userId, key, otherProduct),
-  ];
-  const wrong = refusals.filter(({ status }) => status !== 422);
-  const repeat = await shop.buy(0, userId, key, items);
-  if (!isSame(repeat, first)) wrong.push(repeat);
+  const original = { ...purchase, items: [a, b] };
+  const first = await shop.buyFirst(0, original);
+  const changed = {
+    'first line changed': [{ ...a, quantity: 2 }, b],
+    'last line changed': [a, { ...b, quantity: 2 }],
+    'another product': [a, c],
+    'line added': [a, b, c],
+    'line removed': [a],
+  };
+  const accepted: string[] = [];
+  for (const [index, [change, items]] of Object.entries(changed).entries()) {
+    const answer = await shop.buy(index % 2, { ...original, items });
+    if (answer.status !== 422) accepted.push(`${change}: ${describe(answer)}`);
+  }
+  const repeated = isSame(await shop.buy(1, original), first);
 
-  // The same at once: one of the two contents wins the key, the other one is refused.
-  const contested = Array.from({ length: 10 }, () => newKey());
-  const sent: Promise<Answer>[] = [];
-  await shop.whileLocked([...productIds], async () => {
-    for (const contestedKey of contested) {
-      sent.push(shop.buy(0, userId, contestedKey, items));
-      sent.push(shop.buy(1, userId, contestedKey, otherProduct));
-    }
-    await sleep(OVERLAP_MS);
-  });
-  await Promise.all(sent);
-  for (const contestedKey of contested) {
-    const answers = [
-      await shop.buyUntilKnown(0, userId, contestedKey, items),
-      await shop.buyUntilKnown(1, userId, contestedKey, otherProduct),
+  // Two contents at once: one of them wins the key, the other one is refused.
+  const contested = Array.from({ length: 10 }, () => {
+    const key = newKey();
+    return [
+      { copy: 0, purchase: { ...purchase, key, items: [a] } },
+      { copy: 1, purchase: { ...purchase, key, items: [b] } },
     ];
-    const statuses = answers.map(({ status }) => status).toSorted((a, b) => a - b);
-    if (!isDeepStrictEqual(statuses, [201, 422])) wrong.push(...answers);
+  });
+  await shop.buyAtOnce(contested.flat());
+  let undecided = 0;
+  for (const pair of contested) {
+    const statuses: number[] = [];
+    for (const { copy, purchase: rival } of pair) {
+      statuses.push((await shop.buyUntilKnown(copy, rival)).status);
+    }
+    if (!isDeepStrictEqual(new Set(statuses), new Set([201, 422]))) undecided += 1;
   }
 
-  const orders = await shop.countOrders(userId);
+  const orders = await shop.countOrders(purchase);
   const expected = 1 + contested.length;
   return {
-    passed: wrong.length === 0 && orders === expected,
-    detail: `${expected} keys, each sent with different content: orders ${orders}, expected ${expected}, ${describeWrong(wrong)}.`,
+    passed: accepted.length === 0 && repeated && undecided === 0 && orders === expected,
+    detail: `An order of two lines, repeated with other content: ${accepted.join(', ') || 'always 422'}. The original request after that: ${repeated ? 'the first order' : 'another answer'}. ${contested.length} keys, each sent with two contents at once: ${undecided} without one 201 and one 422. Orders ${orders}, expected ${expected}.`,
   };
 }
 
 async function scopeOfKey(shop: TestShop): Promise<Outcome> {
-  const users = [await shop.addUser(), await shop.addUser()] as const;
-  const items = [{ productId: await shop.addProduct(), quantity: 1 }];
-  const key = newKey();
+  const purchase = await shop.newPurchase();
+  const ofOtherUser = { ...purchase, userId: await shop.addUser() };
   const answers = [
-    await shop.buy(0, users[0], key, items),
-    await shop.buy(0, users[1], key, items),
-    await shop.buy(0, users[0], newKey(), items),
+    await shop.buy(0, purchase),
+    await shop.buy(0, ofOtherUser),
+    await shop.buy(0, { ...purchase, key: newKey() }),
   ];
-  const orders = [await shop.countOrders(users[0]), await shop.countOrders(users[1])];
+  const orders = [await shop.countOrders(purchase), await shop.countOrders(ofOtherUser)];
   return {
     passed: answers.every(({ status }) => status === 201) && isDeepStrictEqual(orders, [2, 1]),
     detail: `The first user bought the same thing with two keys: orders ${orders[0]}, expected 2. The second user sent the first of these keys: orders ${orders[1]}, expected 1. Answers: ${answers.map(describe).join(', ')}.`,
@@ -275,75 +300,106 @@ async function scopeOfKey(shop: TestShop): Promise<Outcome> {
 }
 
 async function lastItem(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const oneByOne = [{ productId: await shop.addProduct(1), quantity: 1 }];
-  const atOnce = { productId: await shop.addProduct(1), quantity: 1 };
+  const oneByOne = await shop.newPurchase(1);
+  const first = await shop.buyFirst(0, oneByOne);
+  const answers = [await shop.buy(0, oneByOne), await shop.buy(1, oneByOne)];
+  const wrong = answers.filter((answer) => !isSame(answer, first));
 
-  const key = newKey();
-  const first = await shop.buyFirst(0, userId, key, oneByOne);
-  const repeated = [
-    await shop.buy(0, userId, key, oneByOne),
-    await shop.buy(1, userId, key, oneByOne),
-  ];
-  const wrong = repeated.filter((answer) => !isSame(answer, first));
+  const atOnce = await shop.newPurchase(1);
+  const parallel = await shop.buyAtOnce(
+    Array.from({ length: 10 }, (_, index) => ({ copy: index % 2, purchase: atOnce })),
+  );
+  wrong.push(...(await shop.findWrongAnswers(parallel, atOnce)));
 
-  const parallelKey = newKey();
-  const sent: Promise<Answer>[] = [];
-  await shop.whileLocked([atOnce.productId], async () => {
-    for (let index = 0; index < 10; index += 1) {
-      sent.push(shop.buy(index % 2, userId, parallelKey, [atOnce]));
-    }
-    await sleep(OVERLAP_MS);
-  });
-  const answers = await Promise.all(sent);
-  const later = await shop.buyUntilKnown(0, userId, parallelKey, [atOnce]);
-  if (later.status !== 201) wrong.push(later);
-  wrong.push(...answers.filter((answer) => !isSame(answer, later) && !isInProgress(answer)));
-
-  const orders = await shop.countOrders(userId);
+  const orders = (await shop.countOrders(oneByOne)) + (await shop.countOrders(atOnce));
   return {
     passed: wrong.length === 0 && orders === 2,
     detail: `2 products with one item each, bought with repeats one by one and at once: orders ${orders}, expected 2, ${describeWrong(wrong)}.`,
   };
 }
 
-async function killedAttempt(shop: TestShop): Promise<Outcome> {
-  const userId = await shop.addUser();
-  const productId = await shop.addProduct();
-  const items = [{ productId, quantity: 1 }];
-  const key = newKey();
+async function slowAttempt(shop: TestShop): Promise<Outcome> {
+  const purchase = await shop.newPurchase();
+  const sent: Promise<Answer>[] = [];
+  await shop.whileLocked(purchase, async (lockOwner) => {
+    sent.push(shop.buy(0, purchase));
+    await shop.waitForBlockedBy(lockOwner);
+    for (let repeat = 0; repeat < SLOW.repeats; repeat += 1) {
+      sent.push(shop.buy(1, purchase));
+      await shop.pause(SLOW.intervalMs);
+    }
+  });
+  const wrong = await shop.findWrongAnswers(await Promise.all(sent), purchase);
+  const orders = await shop.countOrders(purchase);
+  const sold = await shop.countSold(purchase);
+  return {
+    passed: wrong.length === 0 && orders === 1 && sold === 1,
+    detail: `The first attempt took ${(SLOW.repeats * SLOW.intervalMs) / 1000} s, meanwhile ${SLOW.repeats} repeats went to the other copy: orders ${orders}, expected 1, items taken from stock ${sold}, ${describeWrong(wrong)}.`,
+  };
+}
 
-  await whileOwnApiRuns(async (kill) => {
+async function killedBeforeCommit(shop: TestShop): Promise<Outcome> {
+  const purchase = await shop.newPurchase();
+  await whileOwnApiRuns(shop, purchase, async ({ kill }) => {
     let sessions: number[] = [];
-    await shop.whileLocked([productId], async (lockOwner) => {
-      const attempt = shop.buy(OWN_API.index, userId, key, items);
+    await shop.whileLocked(purchase, async (lockOwner) => {
+      const attempt = shop.buy(OWN_API.index, purchase);
       sessions = await shop.waitForBlockedBy(lockOwner);
       await kill();
       await attempt;
     });
     await shop.waitForEndOf(sessions);
   });
-  const left = await shop.countOrders(userId);
+  return repeatOfKilled(shop, purchase);
+}
 
+async function killedAfterCommit(shop: TestShop): Promise<Outcome> {
+  const purchase = await shop.newPurchase();
+  await whileOwnApiRuns(shop, purchase, async ({ kill, orderCommitted }) => {
+    const attempt = shop.buy(OWN_API.index, purchase);
+    const answer = await Promise.race([orderCommitted, attempt]);
+    if (answer) throw new Error(`The first attempt got ${describe(answer)} and saved no order.`);
+    await kill();
+    await attempt;
+  });
+  return repeatOfKilled(shop, purchase);
+}
+
+async function repeatOfKilled(shop: TestShop, purchase: Purchase): Promise<Outcome> {
+  const left = await shop.countOrders(purchase);
   const startedAt = performance.now();
-  const repeat = await shop.buyUntilKnown(0, userId, key, items);
+  const repeat = await shop.buyUntilKnown(0, purchase);
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
-  const orders = await shop.countOrders(userId);
-  const sold = STOCK - (await shop.stockOf(productId));
+  const orders = await shop.countOrders(purchase);
+  const sold = await shop.countSold(purchase);
   return {
-    // An order of the first attempt is fine only if the repeat returns it.
     passed: repeat.status === 201 && orders === 1 && sold === 1,
-    detail: `The killed attempt left ${left} orders. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
+    detail: `Orders left by the killed attempt: ${left}. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
   };
+}
+
+interface OwnApi {
+  kill: () => Promise<void>;
+  /** The order of the watched purchase is saved, and the process cannot know it. */
+  orderCommitted: Promise<null>;
 }
 
 /** Runs one more API process inside this container. It is dead when the function returns. */
 async function whileOwnApiRuns(
-  action: (kill: () => Promise<void>) => Promise<void>,
+  shop: TestShop,
+  purchase: Purchase,
+  action: (api: OwnApi) => Promise<void>,
 ): Promise<void> {
   const { port, metricsPort, startTimeoutMs } = OWN_API;
+  const database = await startDatabaseProxy(async () => (await shop.countOrders(purchase)) > 0);
   const api = spawn(process.execPath, ['dist/main.js'], {
-    env: { ...process.env, PORT: port, METRICS_PORT: metricsPort },
+    env: {
+      ...process.env,
+      PORT: port,
+      METRICS_PORT: metricsPort,
+      DB_HOST: '127.0.0.1',
+      DB_PORT: String(database.port),
+    },
     stdio: 'ignore',
   });
   const exited = once(api, 'exit');
@@ -362,23 +418,75 @@ async function whileOwnApiRuns(
       if (api.exitCode !== null || performance.now() > deadline) {
         throw new Error('The check could not start an API process of its own.');
       }
-      await sleep(100);
+      await shop.pause(100);
     }
-    await action(kill);
+    await action({ kill, orderCommitted: database.orderCommitted });
   } finally {
     await kill();
+    database.close();
   }
+}
+
+/**
+ * Stands between an API process and PostgreSQL. Before it passes on an answer, it looks whether the
+ * order is already committed. From that moment on it passes nothing, so the process stays exactly
+ * where it was when the order was saved: it cannot learn about it and cannot do the next step.
+ */
+async function startDatabaseProxy(isOrderCommitted: () => Promise<boolean>) {
+  const { DB_HOST, DB_PORT } = loadConfig();
+  let shut = false;
+  let reportCommit: (nothing: null) => void;
+  const orderCommitted = new Promise<null>((resolve) => {
+    reportCommit = resolve;
+  });
+
+  const passAnswers = async (database: Socket, api: Socket) => {
+    // One by one: the next answer waits until the check of the previous one is done.
+    for await (const answer of database.iterator({ destroyOnReturn: false })) {
+      if (!shut && (await isOrderCommitted())) {
+        shut = true;
+        reportCommit(null);
+      }
+      if (shut) return;
+      api.write(answer as Buffer);
+    }
+    api.end();
+  };
+  const server = createServer((api) => {
+    const database = connect(DB_PORT, DB_HOST);
+    api.on('data', (request) => {
+      if (!shut) database.write(request);
+    });
+    // A killed process closes its sockets, and this ends its database sessions.
+    api.on('close', () => database.destroy());
+    api.on('error', () => database.destroy());
+    database.on('error', () => api.destroy());
+    passAnswers(database, api).catch(() => api.destroy());
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    port: (server.address() as AddressInfo).port,
+    orderCommitted,
+    close: () => server.close(),
+  };
 }
 
 /** Test users and products of this check, and purchases sent to a chosen copy of the API. */
 class TestShop {
-  /** The API holds a request forever, so further steps would only wait. */
-  stuck = false;
+  /** Aborted when the API holds a request forever and on Ctrl+C: nothing waits any longer then. */
+  readonly stop = new AbortController();
 
   constructor(
     private readonly dataSource: DataSource,
     private readonly copies: [string, string, string],
   ) {}
+
+  /** A new user, a new product and a new key. */
+  async newPurchase(stock = STOCK): Promise<Purchase & { key: string }> {
+    const items = [{ productId: await this.addProduct(stock), quantity: 1 }];
+    return { userId: await this.addUser(), key: newKey(), items };
+  }
 
   async addUser(): Promise<number> {
     return this.insert('INSERT INTO users (email, name) VALUES ($1, $2) RETURNING id', [
@@ -396,25 +504,29 @@ class TestShop {
   }
 
   private async insert(sql: string, parameters: unknown[]): Promise<number> {
+    this.stop.signal.throwIfAborted();
     const [row] = await this.dataSource.query<[{ id: number }]>(sql, parameters);
     return row.id;
   }
 
-  countOrders(userId: number): Promise<number> {
+  countOrders({ userId }: Purchase): Promise<number> {
     return this.dataSource.manager.countBy(Order, { userId });
   }
 
-  async stockOf(id: number): Promise<number> {
-    return (await this.dataSource.manager.findOneByOrFail(Product, { id })).stock;
+  /** How many items of the first product were taken from the stock. */
+  async countSold({ items }: Purchase): Promise<number> {
+    const id = items[0]?.productId;
+    return STOCK - (await this.dataSource.manager.findOneByOrFail(Product, { id })).stock;
   }
 
-  async buy(
-    copy: number,
-    userId: number,
-    key: string | null,
-    items: CreateOrderItemDto[],
-  ): Promise<Answer> {
-    if (this.stuck) return { status: 0, body: null };
+  async pause(ms: number): Promise<void> {
+    await sleep(ms, undefined, { signal: this.stop.signal }).catch(() => undefined);
+    this.stop.signal.throwIfAborted();
+  }
+
+  /** Never fails, so that it can run while the check does something else. */
+  async buy(copy: number, { userId, key, items }: Purchase): Promise<Answer> {
+    const timeout = AbortSignal.timeout(ANSWER_TIMEOUT_MS);
     try {
       const response = await fetch(`${this.copies[copy]}/api/orders`, {
         method: 'POST',
@@ -424,18 +536,22 @@ class TestShop {
           ...(key !== null && { 'Idempotency-Key': key }),
         },
         body: JSON.stringify({ items }),
-        signal: AbortSignal.timeout(ANSWER_TIMEOUT_MS),
+        signal: AbortSignal.any([timeout, this.stop.signal]),
       });
       const text = await response.text();
       return { status: response.status, body: text === '' ? null : JSON.parse(text) };
-    } catch (error) {
-      if (error instanceof Error && error.name === 'TimeoutError') this.stuck = true;
+    } catch {
+      if (timeout.aborted) {
+        this.stop.abort(
+          new Error(`The API did not answer a purchase for ${ANSWER_TIMEOUT_MS / 1000} s.`),
+        );
+      }
       return { status: 0, body: null };
     }
   }
 
-  async buyFirst(...request: Parameters<TestShop['buy']>): Promise<Answer> {
-    const answer = await this.buy(...request);
+  async buyFirst(copy: number, purchase: Purchase): Promise<Answer> {
+    const answer = await this.buy(copy, purchase);
     if (answer.status !== 201) {
       throw new Error(`The first request with a new key got ${describe(answer)}, expected 201.`);
     }
@@ -443,25 +559,43 @@ class TestShop {
   }
 
   /** What a client does: repeats the request while the outcome is unknown. */
-  async buyUntilKnown(...request: Parameters<TestShop['buy']>): Promise<Answer> {
+  async buyUntilKnown(copy: number, purchase: Purchase): Promise<Answer> {
     const deadline = performance.now() + RECOVERY_MS;
     for (;;) {
-      const answer = await this.buy(...request);
+      const answer = await this.buy(copy, purchase);
       const isUnknown = answer.status === 0 || answer.status >= 500 || isInProgress(answer);
-      if (!isUnknown || this.stuck || performance.now() > deadline) return answer;
-      await sleep(200);
+      if (!isUnknown || performance.now() > deadline) return answer;
+      await this.pause(200);
     }
+  }
+
+  /** Sends the requests together. None can finish before all of them are on their way. */
+  async buyAtOnce(requests: { copy: number; purchase: Purchase }[]): Promise<Answer[]> {
+    const items = requests.flatMap(({ purchase }) => purchase.items);
+    let sent: Promise<Answer>[] = [];
+    await this.whileLocked({ items }, async () => {
+      sent = requests.map(({ copy, purchase }) => this.buy(copy, purchase));
+      await this.pause(OVERLAP_MS);
+    });
+    return Promise.all(sent);
+  }
+
+  /** Repeats the purchase once more and compares: each answer is the order or "in progress". */
+  async findWrongAnswers(answers: Answer[], purchase: Purchase): Promise<Answer[]> {
+    const later = await this.buyUntilKnown(0, purchase);
+    const wrong = answers.filter((answer) => !isSame(answer, later) && !isInProgress(answer));
+    return later.status === 201 ? wrong : [later, ...wrong];
   }
 
   /** Keeps the product rows locked, so that no purchase of them can finish during the action. */
   async whileLocked(
-    productIds: number[],
+    { items }: Pick<Purchase, 'items'>,
     action: (lockOwner: number) => Promise<void>,
   ): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
       const [row] = await manager.query<[{ pid: number }]>('SELECT pg_backend_pid() AS pid');
       await manager.query('SELECT id FROM products WHERE id = ANY($1) ORDER BY id FOR UPDATE', [
-        productIds,
+        items.map(({ productId }) => productId),
       ]);
       await action(row.pid);
     });
@@ -476,7 +610,7 @@ class TestShop {
         [lockOwner],
       );
       if (blocked.length > 0) return blocked.map(({ pid }) => pid);
-      await sleep(50);
+      await this.pause(50);
     }
     throw new Error('The purchase did not try to change the stock of its product.');
   }
@@ -490,13 +624,16 @@ class TestShop {
         [sessions],
       );
       if (alive.length === 0) return;
-      await sleep(50);
+      await this.pause(50);
     }
     throw new Error('The database session of the killed API process did not end.');
   }
 }
 
 const newKey = (): string => `${TEST_NAME}-${randomUUID()}`;
+
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 function errorCode({ body }: Answer): string | undefined {
   const { code } = (body ?? {}) as { code?: unknown };
