@@ -59,9 +59,10 @@ export default function ({ runId, firstUser }) {
   const iteration = exec.scenario.iterationInTest;
   const userId = DEMO_USERS + 1 + ((firstUser + iteration) % (USERS - DEMO_USERS));
 
-  const [latest] = listOrders(userId, 1);
+  // Compares the ids themselves: orders placed at the same time can have them in any order.
+  const before = new Set(listOrders(userId, 100).map(({ id }) => id));
   buy(userId, `load-${runId}-${iteration}`);
-  const created = listOrders(userId, 100).filter(({ id }) => id > (latest?.id ?? 0)).length;
+  const created = listOrders(userId, 100).filter(({ id }) => !before.has(id)).length;
 
   createdOrders.add(created);
   if (created === 0) withoutOrder.add(1);
