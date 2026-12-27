@@ -9,6 +9,8 @@ const USERS = Number(__ENV.USERS);
 const DEMO_USERS = 3;
 const PURCHASES = 1000;
 const MAX_ATTEMPTS = 10;
+// A copy of the API that dies with an open connection never answers. The default is 60 seconds.
+const TIMEOUT = '10s';
 
 export const options = {
   scenarios: {
@@ -82,7 +84,7 @@ function buy(userId, key) {
 
 function post(body, headers) {
   attempts.add(1);
-  const response = send(() => http.post(`${LOSSY_URL}/api/orders`, body, { headers }));
+  const response = send(() => http.post(`${LOSSY_URL}/api/orders`, body, { headers, timeout: TIMEOUT }));
   if (response) postDuration.add(response.timings.duration);
   else lostAnswers.add(1);
   return response;
@@ -107,7 +109,7 @@ function listOrders(userId, limit) {
   const url = `${BASE_URL}/api/users/orders?limit=${limit}`;
   const headers = { 'X-User-Id': String(userId) };
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    const response = send(() => http.get(url, { headers }));
+    const response = send(() => http.get(url, { headers, timeout: TIMEOUT }));
     if (response?.status === 200) return response.json('items');
     pause();
   }
