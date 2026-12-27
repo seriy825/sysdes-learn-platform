@@ -47,7 +47,7 @@ Every lesson lives in its own folder with its own copy of the API, its own datab
 | 03 | [N+1 queries](labs/03-n-plus-one/README.md) | ready |
 | 04 | [Pagination: offset vs keyset (cursor)](labs/04-pagination/README.md) | ready |
 | 05 | [Connection pooling](labs/05-connection-pooling/README.md) | ready |
-| 06 | [Race conditions: overselling stock](docs/topics.md#06-race-conditions-overselling-stock) | planned |
+| 06 | [Race conditions: overselling stock](labs/06-overselling/README.md) | ready |
 | 07 | [Idempotency](docs/topics.md#07-idempotency) | planned |
 | 08 | [Stateless scaling and load balancing](docs/topics.md#08-stateless-scaling-and-load-balancing) | planned |
 | 09 | [Caching: cache-aside and invalidation](docs/topics.md#09-caching-cache-aside-and-invalidation) | planned |
