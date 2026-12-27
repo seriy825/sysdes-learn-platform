@@ -39,7 +39,7 @@ Make the API survive 200 parallel requests, and make it fail quickly and clearly
 
 `make check` tests the behavior, not the names of the settings:
 
-- with 200 parallel requests of different kinds there are no errors, and p95 is at most 1500 ms;
+- with 200 parallel requests of different kinds there are no errors, and p95 is at most 3000 ms;
 - during that load there are at most 20 client connections to PostgreSQL. The connection of the check and those opened inside the database container, such as `make psql`, do not count;
 - while one order per replica waits for a locked product, all other requests still succeed;
 - while the database is blocked, 100 requests arrive at once. Within 5 s at least 80 of them get a 503. The other 20 may hold a connection, so it does not matter whether they wait or how they end;

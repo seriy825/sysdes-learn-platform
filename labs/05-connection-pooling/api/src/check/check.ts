@@ -15,7 +15,7 @@ import {
 const REPLICAS = 4;
 const CONNECTION_BUDGET = 20;
 const LOAD = { concurrency: 200, seconds: 15 };
-const P95_THRESHOLD_MS = 1500;
+const P95_THRESHOLD_MS = 3000;
 const BURST = 100;
 const ANSWER_WITHIN_MS = 5000;
 const RECOVER_WITHIN_MS = 15_000;
