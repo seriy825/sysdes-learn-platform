@@ -36,7 +36,7 @@ One checklist for every lesson. It turns the [lesson guide](lesson-guide.md) int
 - [ ] It is the only problem: the other routes and pages behave as in the healthy base, or, for a `FROM` lesson, as in the solved source lesson.
 
 ## 5. The check
-- [ ] At the start `make check` exits with 1, and only the results that belong to the problem fail. Exit code 2 or a crash is not a failed lesson.
+- [ ] At the start `make check` prints "Result: not passed" and ends with `Error 1`, and only the results that belong to the problem fail. `Error 2` or a crash means that the check could not run, which is not a failed lesson. (`make` itself exits with 2 in both cases, so read the line it prints.)
 - [ ] With the solution it exits with 0.
 - [ ] It is stable: 3 runs in a row at the start and 3 with the solution give the same verdict. Record the measured values next to the thresholds. If a passing value is above half of its threshold, or a failing one is below twice the threshold, report the margin as a risk.
 - [ ] It fails with at least one typical half-solution. Name the ones you tried.
