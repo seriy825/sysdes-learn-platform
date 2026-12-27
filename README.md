@@ -46,7 +46,7 @@ Every lesson lives in its own folder with its own copy of the API, its own datab
 | 02 | [Indexes and query plans](labs/02-indexes/README.md) | ready |
 | 03 | [N+1 queries](labs/03-n-plus-one/README.md) | ready |
 | 04 | [Pagination: offset vs keyset (cursor)](labs/04-pagination/README.md) | ready |
-| 05 | [Connection pooling](docs/topics.md#05-connection-pooling) | planned |
+| 05 | [Connection pooling](labs/05-connection-pooling/README.md) | ready |
 | 06 | [Race conditions: overselling stock](docs/topics.md#06-race-conditions-overselling-stock) | planned |
 | 07 | [Idempotency](docs/topics.md#07-idempotency) | planned |
 | 08 | [Stateless scaling and load balancing](docs/topics.md#08-stateless-scaling-and-load-balancing) | planned |
@@ -159,7 +159,7 @@ curl -H 'X-User-Id: 2' 'http://localhost:3000/api/users/orders?limit=5'
 
 The demo users exist in every profile: `1` is heavy (60,000 orders, 20,000 in `medium`, 5,000 in `small`), `2` is ordinary (12 orders), `3` has no orders.
 
-Want to add a lesson? Start with `make new-lab LAB=03 SLUG=n-plus-one` and the [author's guide](docs/lesson-guide.md).
+Want to add a lesson? Start with `make new-lab LAB=NN SLUG=slug` and the [author's guide](docs/lesson-guide.md).
 
 ## Deploying to a server
 
