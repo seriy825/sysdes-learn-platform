@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { DataSource } from 'typeorm';
-import type { OrderStatus } from '../orders/order.entity.js';
+import { OrderItem } from '../orders/order-item.entity.js';
+import { Order, type OrderStatus } from '../orders/order.entity.js';
 import { Product } from '../products/product.entity.js';
 import { type LoadResult, runLoad } from './lib/load-test.js';
 import type { CheckReport, CheckResult } from './lib/report.js';
@@ -85,7 +86,7 @@ async function statementsPerRequest(
   return {
     title: `SQL statements for one request, heavy user, limit=${limit}`,
     passed: count <= MAX_STATEMENTS,
-    detail: `Statements: ${count}, including the user lookup (up to ${MAX_STATEMENTS} allowed).`,
+    detail: `Statements: ${count}, including the user lookup, not counting transaction control such as BEGIN and COMMIT (up to ${MAX_STATEMENTS} allowed).`,
     hint: 'Send one request yourself and look at the calls column: make reset-stats, curl, make top-queries. Which statements run more than once, and what does their number depend on?',
   };
 }
@@ -96,6 +97,7 @@ async function countStatements(dataSource: DataSource): Promise<number> {
     FROM pg_stat_statements
     WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
       AND query !~ 'pg_stat_statements'
+      AND query !~* '^\\s*(begin|start transaction|commit|end|rollback|abort|set|savepoint|release)\\M'
   `);
   return Number(row?.calls);
 }
@@ -169,47 +171,67 @@ async function expectedOrders(
   return JSON.parse(JSON.stringify(rows)) as unknown[];
 }
 
-/** Renames a product of the newest order between two identical requests, then restores the name. */
+/** Changes the first item of the newest order between two identical requests, then restores it. */
 async function freshResponse({ dataSource, apiUrl }: CheckContext): Promise<CheckResult> {
-  const productInNewestOrder = async () => {
-    const response = await getOrders(apiUrl, HEAVY_USER, 'limit=20');
-    if (!response.ok) return undefined;
-    const { items: orders } = (await response.json()) as {
-      items: { items: { productId: number; productName: string }[] }[];
-    };
-    return orders[0]?.items[0];
-  };
   const result = {
     title: 'A change in the database is visible in the next response',
     hint: 'The answer must come from the current state of the database, also when the same request was made a moment ago. Where could the old value have been kept?',
   };
-
   const { manager } = dataSource;
-  const before = await productInNewestOrder();
-  const product = before && (await manager.findOneBy(Product, { id: before.productId }));
-  if (!product) {
+  const order = await manager.findOneOrFail(Order, {
+    where: { userId: HEAVY_USER },
+    order: { createdAt: 'DESC', id: 'DESC' },
+  });
+  const { id, productId, quantity } = await manager.findOneOrFail(OrderItem, {
+    where: { orderId: order.id },
+    order: { id: 'ASC' },
+  });
+  const { name } = await manager.findOneByOrFail(Product, { id: productId });
+
+  const store = (values: { name: string; quantity: number }) =>
+    dataSource.transaction(async (transaction) => {
+      await transaction.update(Product, { id: productId }, { name: values.name });
+      await transaction.update(OrderItem, { id }, { quantity: values.quantity });
+    });
+  const read = async () => {
+    const response = await getOrders(apiUrl, HEAVY_USER, 'limit=20');
+    if (!response.ok) return undefined;
+    const { items: orders } = (await response.json()) as {
+      items: { items: { productName: string; quantity: number }[] }[];
+    };
+    return orders[0]?.items[0];
+  };
+
+  const before = await read();
+  if (before?.productName !== name || before.quantity !== quantity) {
     return {
       ...result,
       passed: false,
-      detail: 'The response for the heavy user has no order with a known product.',
+      detail: 'Not checked: the newest order of the heavy user is already wrong in the response.',
       hint: 'Look at the failed check of orders and items first.',
     };
   }
-  const { id, name } = product;
-  const newName = `${name} (renamed by the check)`;
+  const changed = { name: `${name} (renamed by the check)`, quantity: quantity > 1 ? 1 : 2 };
   try {
-    await manager.update(Product, { id }, { name: newName });
-    const after = await productInNewestOrder();
-    const passed = after?.productName === newName;
+    await store(changed);
+    const after = await read();
+    const old: string[] = [];
+    if (after?.productName !== changed.name) {
+      old.push(`product name "${after?.productName}", expected "${changed.name}"`);
+    }
+    if (after?.quantity !== changed.quantity) {
+      old.push(`quantity ${after?.quantity}, expected ${changed.quantity}`);
+    }
     return {
       ...result,
-      passed,
-      detail: passed
-        ? 'A product was renamed, the next response had the new name. The old name was restored.'
-        : `The response shows old data: product ${id} was renamed to "${newName}", the next response had "${after?.productName}". The old name was restored.`,
+      passed: old.length === 0,
+      detail:
+        old.length === 0
+          ? 'A product name and the quantity of an order item were changed, the next response had both new values. The old values were restored.'
+          : `The response shows old data in the first item of order ${order.id}: ${old.join('; ')}. The database was restored.`,
     };
   } finally {
-    await manager.update(Product, { id }, { name });
+    await store({ name, quantity });
   }
 }
 
