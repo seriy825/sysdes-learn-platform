@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { DataSource } from 'typeorm';
-import { runLoad } from './lib/load-test.js';
+import { percentile, runLoad } from './lib/load-test.js';
 import type { CheckReport, CheckResult } from './lib/report.js';
 import {
   type CheckContext,
@@ -35,7 +35,8 @@ interface FullPage extends PageState {
 }
 
 class Shop {
-  readonly changedPrices = new Set<number>();
+  /** Products whose price or stock the check has changed. */
+  readonly touched = new Set<number>();
 
   constructor(
     readonly dataSource: DataSource,
@@ -61,7 +62,7 @@ class Shop {
   }
 
   sendPrice(id: number, priceCents: number): Promise<Response> {
-    this.changedPrices.add(id);
+    this.touched.add(id);
     return fetch(`${this.apiUrl}/api/products/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -76,6 +77,7 @@ class Shop {
   }
 
   async order(productIds: number[]): Promise<void> {
+    for (const id of productIds) this.touched.add(id);
     const response = await fetch(`${this.apiUrl}/api/orders`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-User-Id': String(EMPTY_USER) },
@@ -133,6 +135,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   const shop = new Shop(context.dataSource, context.apiUrl);
   const popularIds = Array.from({ length: POPULAR_PRODUCTS }, (_, index) => index + 1);
   const products = await shop.stored(popularIds);
+  const unopened = await pickUnopened(shop.dataSource);
   const lastOrderId = await maxOrderId(shop.dataSource);
 
   try {
@@ -147,7 +150,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
     const inStock = products.filter((product) => product.stock > RACE.roundsPerKind + 1);
     const price = await checkPrice(shop, inStock.slice(0, WARM_PRODUCTS));
     const stock = await checkStock(shop, inStock.slice(0, WARM_PRODUCTS));
-    const race = await checkRace(shop, inStock[0]);
+    const race = await checkRace(shop, inStock[0], unopened);
 
     console.log('Checking that an order can be created...\n');
     return {
@@ -168,7 +171,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
       ],
     };
   } finally {
-    await restore(shop, products, lastOrderId);
+    await restore(shop, [...products, ...unopened], lastOrderId);
   }
 }
 
@@ -286,55 +289,114 @@ async function checkStock(shop: Shop, products: PageState[]): Promise<CheckResul
   };
 }
 
+async function checkRace(
+  shop: Shop,
+  popular: PageState | undefined,
+  unopened: PageState[],
+): Promise<CheckResult> {
+  if (!popular) throw new Error('No popular product has enough stock. Run make reset.');
+  const rounds = RACE.roundsPerKind;
+  const changePrice = (product: PageState) => shop.changePrice(product.id, ++product.priceCents);
+  const order = (product: PageState) => shop.order([product.id]);
+  // Copies, because the rounds change the prices in them and restore() needs the original ones.
+  const products = unopened.map((product) => ({ ...product }));
+
+  const popularPrice = await raceOnPopular(shop, { ...popular }, changePrice);
+  const popularOrder = await raceOnPopular(shop, { ...popular }, order);
+  const newPrice = await raceOnUnopened(shop, products.slice(0, rounds), changePrice);
+  const newOrder = await raceOnUnopened(shop, products.slice(rounds), order);
+  return {
+    title: 'A page is right after a change that overlaps with views',
+    passed: popularPrice + popularOrder + newPrice + newOrder === 0,
+    detail: `Rounds that left an old page behind: ${popularPrice} of ${rounds} with a price change, ${popularOrder} of ${rounds} with an order. On pages that nobody had opened before: ${newPrice} of ${rounds} and ${newOrder} of ${rounds}.`,
+    hint: 'Write down the steps of one view and one change on two timelines. The view finds no page, reads the database before the change and finishes after it. What does it leave behind?',
+  };
+}
+
+type Change = (product: PageState) => Promise<void>;
+
 /**
- * Changes a product while its page is being loaded, a little later in every round. As soon as all
- * requests of the round have finished, the page must match the database, and so it must a moment
- * later: a view may store its page after it has answered.
+ * Many views of one product, and a change that comes a little later in every round. A price change
+ * before each round makes most applications load the page again.
  */
-async function checkRace(shop: Shop, product: PageState | undefined): Promise<CheckResult> {
-  if (!product) throw new Error('No popular product has enough stock. Run make reset.');
-  const { id } = product;
-  let { priceCents } = product;
-  const changePrice = () => shop.changePrice(id, ++priceCents);
+async function raceOnPopular(shop: Shop, product: PageState, change: Change): Promise<number> {
+  let old = 0;
+  let loadingMs = 0;
+  for (let round = 0; round < RACE.roundsPerKind; round++) {
+    await shop.changePrice(product.id, ++product.priceCents);
+    const delay = loadingMs * ((round % 10) / 10);
+    const [, ...durations] = await Promise.all([
+      sleep(delay).then(() => change(product)),
+      ...Array.from({ length: RACE.views }, () => measure(() => shop.page(product.id))),
+    ]);
+    loadingMs = Math.max(...durations);
+    if (await leftOldPage(shop, product.id)) old += 1;
+  }
+  return old;
+}
+
+/**
+ * One view and one change of a product that nobody has opened, a new product in every round. Its
+ * page is not cached, whatever the application does with cached pages when something changes. An
+ * order takes longer than a view, a price change does not. So the two start at times that should
+ * let the change end during the view, from 30% of its usual duration in the first round to 100%.
+ */
+async function raceOnUnopened(shop: Shop, products: PageState[], change: Change): Promise<number> {
+  let old = 0;
+  const views: number[] = [];
+  const changes: number[] = [];
+  for (const [round, product] of products.entries()) {
+    const endOfChange = 0.3 + (round % 8) / 10;
+    const viewLater = medianOf(changes) - medianOf(views) * endOfChange;
+    const [viewed, changed] = await Promise.all([
+      sleep(Math.max(0, viewLater)).then(() => measure(() => shop.page(product.id))),
+      sleep(Math.max(0, -viewLater)).then(() => measure(() => change(product))),
+    ]);
+    views.push(viewed);
+    changes.push(changed);
+    if (await leftOldPage(shop, product.id)) old += 1;
+  }
+  return old;
+}
+
+/**
+ * As soon as all requests of a round have finished, the page must match the database, and so it
+ * must a moment later: a view may store its page after it has answered.
+ */
+async function leftOldPage(shop: Shop, id: number): Promise<boolean> {
   const isOld = async (): Promise<boolean> => {
     const shown = await shop.page(id);
     const [stored] = await shop.stored([id]);
     return shown.priceCents !== stored?.priceCents || shown.stock !== stored.stock;
   };
-  const view = async (): Promise<number> => {
-    const startedAt = performance.now();
-    await shop.page(id);
-    return performance.now() - startedAt;
-  };
+  const oldAtOnce = await isOld();
+  await sleep(RACE.settleMs);
+  return oldAtOnce || (await isOld());
+}
 
-  let loadingMs = 0;
-  const countOldPages = async (change: () => Promise<void>): Promise<number> => {
-    let old = 0;
-    for (let round = 0; round < RACE.roundsPerKind; round++) {
-      // After this the page has to be loaded again.
-      await changePrice();
-      const delay = loadingMs * ((round % 10) / 10);
-      const [, ...durations] = await Promise.all([
-        sleep(delay).then(change),
-        ...Array.from({ length: RACE.views }, view),
-      ]);
-      loadingMs = Math.max(...durations);
+const medianOf = (values: number[]): number => (values.length > 0 ? percentile(values, 0.5) : 0);
 
-      const oldAtOnce = await isOld();
-      await sleep(RACE.settleMs);
-      if (oldAtOnce || (await isOld())) old += 1;
-    }
-    return old;
-  };
+async function measure(action: () => Promise<unknown>): Promise<number> {
+  const startedAt = performance.now();
+  await action();
+  return performance.now() - startedAt;
+}
 
-  const price = await countOldPages(changePrice);
-  const order = await countOldPages(() => shop.order([id]));
-  return {
-    title: 'A page is right after a change that overlaps with views',
-    passed: price + order === 0,
-    detail: `Rounds that left an old page behind: ${price} of ${RACE.roundsPerKind} with a price change, ${order} of ${RACE.roundsPerKind} with an order.`,
-    hint: 'Write down the steps of one view and one change on two timelines. The view reads the database before the change and finishes after it. What does it leave behind?',
-  };
+/**
+ * Products outside the popular ones, one for each round. Every run takes others, also when it
+ * starts right after the previous one: the choice moves on by two products per second.
+ */
+async function pickUnopened(dataSource: DataSource): Promise<PageState[]> {
+  const count = 2 * RACE.roundsPerKind;
+  const rows = await dataSource.query<PageState[]>(
+    `SELECT id, price_cents AS "priceCents", stock FROM products
+     WHERE id > $1 AND id <= (SELECT max(id) FROM products) / 2 AND stock > 0
+     ORDER BY id`,
+    [POPULAR_PRODUCTS],
+  );
+  if (rows.length < count) throw new Error('Not enough products. Run make reset PROFILE=medium.');
+  const first = (Math.floor(Date.now() / 1000) * 2) % rows.length;
+  return [...rows.slice(first), ...rows.slice(0, first)].slice(0, count);
 }
 
 async function warm(shop: Shop, ids: number[]): Promise<void> {
@@ -383,7 +445,7 @@ async function restore(shop: Shop, products: PageState[], lastOrderId: number): 
     ]);
   });
 
-  const changed = products.filter((product) => shop.changedPrices.has(product.id));
+  const changed = products.filter((product) => shop.touched.has(product.id));
   try {
     for (const { id, priceCents } of changed) {
       // Two changes, because an application may ignore a price that is already set.

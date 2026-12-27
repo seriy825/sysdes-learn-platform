@@ -62,7 +62,7 @@ During one `make check` that started with an empty cache it was 94.9%: 29,656 hi
 | 1 s | 0.25-0.37 | 9 of 10 |
 | 3 s | 0.43-0.50 | 3 of 3 |
 
-The solution costs 0.05 with an empty cache at the start.
+These figures depend on the speed of the machine: on another one, about half as fast, the marker of 1 s failed 4 of 10 runs. The solution costs 0.05 with an empty cache at the start.
 
 **Not enough: deleting twice**, the second time after a delay.
 

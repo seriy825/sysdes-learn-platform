@@ -41,13 +41,13 @@ Before you write code, find every place that changes what a product page shows.
 2. While 1% of the requests change prices of popular products, one page view costs at most 0.3 SQL statements on average. Without a cache it costs 2.
 3. The first view after a price change shows the new price.
 4. The first view after an order shows the new stock.
-5. When a change overlaps with views of the same product, the page is right after all of them have finished.
+5. When a change overlaps with views of the same product, the page is right after all of them have finished. This is tested on a popular product and on products that nobody has opened before, so that their pages are not in the cache yet.
 6. Creating an order still works.
 7. The response is the same as before. Every field of all 1,000 popular pages matches the database, on the first and on the second view.
 
 At the start only 1 and 2 fail. Criteria 3, 4, 5 and 7 are green because every page comes straight from the database. **Expect some of them to turn red after your first cache.** That is the real subject of this lesson.
 
-The check takes 25 to 30 seconds. It changes prices, places orders and puts everything back. If your cache does not notice changes yet, pages may show the prices of the check until they expire. Empty the cache before you run the check again, otherwise criterion 7 finds these old pages.
+The check takes about half a minute. It changes prices, places orders and puts everything back. If your cache does not notice changes yet, pages may show the prices of the check until they expire. Empty the cache before you run the check again, otherwise criterion 7 finds these old pages.
 
 If you stop the check with Ctrl+C, it cannot put anything back, and the next run takes the changed prices for the original ones. Repair it with:
 
@@ -129,7 +129,7 @@ If you remove it after the commit, there is one case left:
 | | removes the page from the cache |
 | stores the page with the old price | |
 
-Nobody will remove this page until it expires.
+Nobody will remove this page until it expires. Changing the page inside the cache instead of removing it does not help: at that moment there is no page to change yet.
 
 </details>
 
@@ -167,23 +167,24 @@ What happens to your scheme if Redis evicts a key in the middle?
 | start | 16.8 ms | 88.3 ms | 260 |
 | solution | 1.6 ms | 3.6 ms | 4514 |
 
-`make check`, medians. "Old pages" is the number of rounds of criterion 5 that left an old page behind, the lowest and the highest of all runs, out of 20 rounds with a price change and 20 with an order.
+`make check`: p95 and SQL are medians of three runs. "Old pages" is the number of rounds of criterion 5 that left an old page behind, the lowest and the highest of all runs. Each cell stands for 20 rounds. "Popular" is the popular product, "new" are the products that nobody had opened before.
 
-| Variant | Runs | p95 | SQL per view | Old pages: price | Old pages: order | Fails |
-|---|---|---|---|---|---|---|
-| no cache | 3 | 89.4 ms | 2.01 | 0 | 0 | 1, 2 |
-| only "Bought together" is cached | 3 | 12.5 ms | 1.01 | 0 | 0 | 2 |
-| page with a TTL, nothing removes it | 3 | 4.8 ms | 0.01 | 20 | 20 | 3, 4, 5 |
-| removed on `PATCH` only | 3 | 6.0 ms | 0.05 | 15-18 | 20 | 4, 5 |
-| removed by both writers, before the commit | 3 | 6.6 ms | 0.05 | 18-19 | 12-14 | 5 |
-| removed by both writers, after the commit | 10 | 5.1 ms | 0.05 | 13-18 | 3-9 | 5 |
-| the same, and once more 20 to 500 ms after the answer | 10 | 4.8 ms | 0.07 | 12-18 | 2-8 | 5 |
-| the whole cache is emptied on every change | 3 | 6.1 ms | 1.38 | 0 | 0 | 2 |
-| solution | 10 | 4.1 ms | 0.05 | 0 | 0 | none |
+| Variant | Runs | p95 | SQL per view | Popular: price | Popular: order | New: price | New: order | Fails |
+|---|---|---|---|---|---|---|---|---|
+| no cache | 3 | 82.8 ms | 2.01 | 0 | 0 | 0 | 0 | 1, 2 |
+| only "Bought together" is cached | 3 | 14.4 ms | 1.01 | 0 | 0 | 0 | 0 | 2 |
+| page with a TTL, nothing removes it | 11 | 3.8 ms | 0.01 | 20 | 20 | 16-19 | 17-20 | 3, 4, 5 |
+| removed on `PATCH` only | 6 | 3.2 ms | 0.04 | 15-17 | 20 | 17-20 | 18-20 | 4, 5 |
+| removed by both writers, before the commit | 10 | 3.1 ms | 0.05 | 18-20 | 11-16 | 19-20 | 18-20 | 5 |
+| removed by both writers, after the commit | 11 | 3.1 ms | 0.05 | 12-19 | 5-10 | 16-20 | 5-11 | 5 |
+| the same, and once more 20 to 500 ms after the answer | 10 | 4.4 ms | 0.07 | 14-19 | 4-9 | 15-20 | 6-11 | 5 |
+| both writers change the page inside the cache | 28 | 3.8 ms | 0.02 | 0 | 0 | 12-20 | 5-13 | 5 |
+| the whole cache is emptied on every change | 4 | 3.6 ms | 1.37 | 0 | 0 | 0 | 0 | 2 |
+| solution | 27 | 4.2 ms | 0.05 | 0 | 0 | 0 | 0 | none |
 
-Every variant failed the same criteria in all its runs.
+Every variant failed the same criteria in all its runs. Changing the page inside the cache looks right as long as the page is there. A view that is loading the page for the first time still stores the old one.
 
-**What the check does not test:** two changes of one product at the same moment. If the writer puts the new page into the cache instead of removing the old one, two writers can store their pages in the wrong order. This happens too rarely for a check with a reliable result, so a green check does not prove that this variant is right.
+**What the check does not test:** two changes of one product at the same moment. If the writer loads the new page and puts it into the cache instead of removing the old one, two writers can store their pages in the wrong order. This happens too rarely for a check with a reliable result: the check failed this variant in one of six runs, so a green check does not prove that it is right.
 
 **Another index does not help.** With an index on `order_items (order_id, product_id)`, so that the query does not read the table at all, `make load VUS=10 DURATION=15s` gave 289 and 308 pages per second instead of 262 and 264.
 
