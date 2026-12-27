@@ -13,9 +13,11 @@ const MAX_DATABASE_PAGES = 500;
 const LOAD = { concurrency: 5, seconds: 5 };
 const TEMPORARY_PRODUCT = 'Temporary product of make check.';
 
+type Item = { id: number } & Record<string, unknown>;
+
 /** The API has either page numbers or cursors. The check follows whichever the response offers. */
 interface FeedPage {
-  items: { id: number }[];
+  items: Item[];
   hasNext?: boolean;
   nextCursor?: string | null;
 }
@@ -64,6 +66,8 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   );
   const walk = feed.usesCursors ? await walkCursors(feed) : await samplePages(feed);
 
+  const fields = await productFields(dataSource, feed, first, walk.positions);
+
   console.log('Counting the work of the database...');
   const work = await databaseWork(dataSource, feed, walk.positions);
 
@@ -89,6 +93,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
       deepPages,
       work,
       walk.result,
+      fields,
       added,
       deleted,
       invalid,
@@ -280,6 +285,67 @@ function walkResult(problems: string[], success: string): CheckResult {
     detail: problems.length === 0 ? success : `Problems: ${problems.join('; ')}.`,
     hint: 'What exactly does the cursor remember, and is it enough to name one place in the feed? Many products share one created_at. Compare how PostgreSQL shows that time in make psql with how JavaScript does. If the time ran out, compare the plans of an early and a deep page.',
   };
+}
+
+/** Compares the products of the first and of the deepest page with the database, field by field. */
+async function productFields(
+  dataSource: DataSource,
+  { apiUrl }: Feed,
+  first: FeedPage,
+  positions: Position[],
+): Promise<CheckResult> {
+  const pages = [{ name: 'the first page', items: first.items }];
+  const deepest = positions.at(-1);
+  if (deepest) {
+    const { items } = await getPage(apiUrl, deepest.query);
+    pages.push({ name: `the page after product ${format(deepest.depth)}`, items });
+  }
+
+  let problem: string | undefined;
+  for (const { name, items } of pages) {
+    const rows = await dataSource.query<Item[]>(
+      `SELECT id, name, description, price_cents AS "priceCents", stock,
+              (extract(epoch FROM created_at) * 1000)::float8 AS "createdAt"
+       FROM products WHERE id = ANY($1::bigint[])`,
+      [items.map(({ id }) => id).filter(Number.isSafeInteger)],
+    );
+    const rowOf = new Map(rows.map((row) => [row.id, row]));
+    for (const item of items) {
+      const difference = differenceFrom(rowOf.get(item.id), item);
+      if (difference) problem ??= `On ${name}, ${difference}`;
+    }
+  }
+  return {
+    title: 'The products keep all their fields',
+    passed: problem === undefined,
+    detail:
+      problem ??
+      `${pages.length} pages hold the same id, name, description, priceCents, stock and createdAt as the database.`,
+    hint: 'The clients read these fields by name. Compare one product of GET /api/products?limit=1 with GET /api/products/:id. Raw SQL returns the names of the columns, not those of the entity.',
+  };
+}
+
+function differenceFrom(row: Item | undefined, item: Item): string | undefined {
+  if (!row) return `a product has the id ${JSON.stringify(item.id)}, which is not in the database.`;
+  for (const [field, value] of Object.entries(row)) {
+    const actual = item[field];
+    if (actual === undefined) return `product ${row.id} has no field ${field}.`;
+    if (field === 'createdAt' ? !isSameInstant(actual, Number(value)) : actual !== value) {
+      const expected = field === 'createdAt' ? new Date(Number(value)).toISOString() : value;
+      return `product ${row.id} has ${field} ${JSON.stringify(actual)}, the database has ${JSON.stringify(expected)}.`;
+    }
+  }
+  return undefined;
+}
+
+/** Accepts any text or number that means this time, down to the millisecond. */
+function isSameInstant(value: unknown, milliseconds: number): boolean {
+  const number = Number(value);
+  // Seconds, milliseconds or microseconds since 1970.
+  const candidates = Number.isNaN(number)
+    ? [Date.parse(String(value))]
+    : [number * 1000, number, number / 1000];
+  return candidates.some((candidate) => Math.abs(candidate - milliseconds) < 1);
 }
 
 /** One page for every share of DEPTHS that the check could get to. */

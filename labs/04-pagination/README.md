@@ -51,6 +51,7 @@ Make every page of the catalog fast, at any depth, and make the feed stable whil
 - `GET /api/products?limit=&cursor=` returns `{ items, nextCursor }`. `limit` stays 1 to 100, 24 by default.
 - Without `cursor` the answer is the start of the feed. `nextCursor` is a string that the client does not look into, or `null` when nothing comes after this page. The client sends it back unchanged (URL-encoded) as `cursor`. It works with a different `limit` too.
 - The order stays newest first, and products with the same time go by `id`, descending. Whoever follows the cursors gets every product exactly once, even if products are added or deleted on the way. Products added during the walk may be missing from it.
+- The products in `items` keep their fields and values: `id`, `name`, `description`, `priceCents`, `stock` and `createdAt`.
 - An invalid cursor gives 400, never 500. This includes a cursor that can be decoded but holds nonsense: a wrong type, an impossible date, an `id` too large for `bigint`, or the parameter given twice.
 - `page` and `total` may go. More fields in the response are allowed.
 
@@ -70,11 +71,12 @@ The test `pages through products, newest first` in `api/test/api.test.ts` descri
 - p95 is at most 40 ms with 5 parallel requests, separately for the first page and for deep pages from 10% to the end of the feed;
 - for 24 products of a deep page the database reads no more than 500 pages of 8 KB;
 - the feed from start to end, by 100, returns every product once in the right order and ends with `nextCursor: null`, within 60 s;
+- the products in `items` have the same fields as before, with the values from the database;
 - products added between two pages cause no repeats, products deleted between two pages cause no gaps;
 - an invalid cursor gives 400;
 - creating an order still works.
 
-The check adds a few temporary products and removes them. If you interrupt it, the next run cleans up. With a working solution it takes about 35 s, about half of it for the walk through the feed.
+The check adds a few temporary products and removes them. If you interrupt it, the next run removes the temporary products that are left. An interruption at the very end can also leave the test order behind and one piece missing from the stock; `make reset` restores the data. With a working solution it takes about 35 s, about half of it for the walk through the feed.
 
 ## Where to start
 
@@ -84,6 +86,13 @@ Find the most expensive queries first:
 make reset-stats
 make load DURATION=30s
 make top-queries
+```
+
+The report shortens the queries and shows `…` instead of the list after `SELECT`. The whole text is in `make psql`:
+
+```sql
+SELECT calls, query FROM pg_stat_statements
+WHERE query ILIKE '%products%' ORDER BY total_exec_time DESC LIMIT 2;
 ```
 
 Then compare the plans of page 1 and of a deep page in `make psql`:
@@ -103,7 +112,7 @@ Is the index used? How many rows does the `Index Scan` node read (`actual ... ro
 <details>
 <summary>Hint 1: where to look</summary>
 
-`make top-queries` shows two queries of the catalog. One has `LIMIT` and `OFFSET`. What does the other one do, and how much of the table does it need for that? Who uses its result?
+`make top-queries` shows two queries of the catalog. One has `LIMIT` and `OFFSET`. Look at the whole text of both, "Where to start" shows how. What does the other one do, and how much of the table does it need for that? Who uses its result?
 
 </details>
 
