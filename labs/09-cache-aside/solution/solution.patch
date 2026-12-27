@@ -1,0 +1,421 @@
+diff --git a/labs/09-cache-aside/api/src/orders/orders.module.ts b/labs/09-cache-aside/api/src/orders/orders.module.ts
+index f58d23f..2be9868 100644
+--- a/labs/09-cache-aside/api/src/orders/orders.module.ts
++++ b/labs/09-cache-aside/api/src/orders/orders.module.ts
+@@ -1,10 +1,11 @@
+ import { Module } from '@nestjs/common';
++import { ProductsModule } from '../products/products.module.js';
+ import { UsersModule } from '../users/users.module.js';
+ import { OrdersController } from './orders.controller.js';
+ import { OrdersService } from './orders.service.js';
+ 
+ @Module({
+-  imports: [UsersModule],
++  imports: [ProductsModule, UsersModule],
+   controllers: [OrdersController],
+   providers: [OrdersService],
+ })
+diff --git a/labs/09-cache-aside/api/src/orders/orders.service.ts b/labs/09-cache-aside/api/src/orders/orders.service.ts
+index 77320f0..9adc65c 100644
+--- a/labs/09-cache-aside/api/src/orders/orders.service.ts
++++ b/labs/09-cache-aside/api/src/orders/orders.service.ts
+@@ -6,6 +6,7 @@ import {
+ } from '@nestjs/common';
+ import { InjectDataSource } from '@nestjs/typeorm';
+ import { DataSource, In } from 'typeorm';
++import { ProductPageCache } from '../products/product-page-cache.js';
+ import { Product } from '../products/product.entity.js';
+ import { type CreateOrderItemDto, MAX_QUANTITY } from './create-order.dto.js';
+ import { OrderItem } from './order-item.entity.js';
+@@ -22,7 +23,10 @@ export type OrderView = Omit<Order, 'userId'> & { items: OrderItemView[] };
+ 
+ @Injectable()
+ export class OrdersService {
+-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
++  constructor(
++    @InjectDataSource() private readonly dataSource: DataSource,
++    private readonly pages: ProductPageCache,
++  ) {}
+ 
+   async latest(filter: LatestOrdersFilter): Promise<OrderView[]> {
+     const { manager } = this.dataSource;
+@@ -47,7 +51,7 @@ export class OrdersService {
+     }
+     const productIds = [...quantities.keys()];
+ 
+-    return this.dataSource.transaction(async (manager) => {
++    const created = await this.dataSource.transaction(async (manager) => {
+       // Rows are locked in id order, so two overlapping orders cannot deadlock.
+       const products = await manager.find(Product, {
+         where: { id: In(productIds) },
+@@ -124,6 +128,8 @@ export class OrdersService {
+         })),
+       );
+     });
++    await this.pages.invalidate(productIds);
++    return created;
+   }
+ }
+ 
+diff --git a/labs/09-cache-aside/api/src/products/product-page-cache.ts b/labs/09-cache-aside/api/src/products/product-page-cache.ts
+new file mode 100644
+index 0000000..c12833b
+--- /dev/null
++++ b/labs/09-cache-aside/api/src/products/product-page-cache.ts
+@@ -0,0 +1,87 @@
++import { randomUUID } from 'node:crypto';
++import { Injectable, Logger } from '@nestjs/common';
++import { Redis } from 'ioredis';
++import { Counter } from 'prom-client';
++import { registry } from '../observability/request-observer.js';
++import type { ProductPage } from './products.service.js';
++
++/** The longest time a page can stay wrong when an invalidation was lost. */
++const PAGE_TTL_SECONDS = 60;
++/** Longer than any page takes to load. A page that takes longer is served but not cached. */
++const TICKET_TTL_SECONDS = 10;
++const TICKET_PREFIX = 'loading:';
++
++const reads = new Counter({
++  name: 'product_page_cache_reads_total',
++  help: 'Product page cache reads by result',
++  labelNames: ['result'] as const,
++  registers: [registry],
++});
++
++const keyOf = (id: number) => `product-page:${id}`;
++
++/**
++ * Cache-aside for product pages. A key holds either a page or the ticket of a load in progress.
++ * A loaded page may only replace the ticket that was there before its data was read. Deleting the
++ * key therefore removes the page and also cancels every load that may have read the old data.
++ *
++ * Redis is optional: when it fails, pages come from `load`.
++ */
++@Injectable()
++export class ProductPageCache {
++  private readonly logger = new Logger(ProductPageCache.name);
++
++  constructor(private readonly redis: Redis) {}
++
++  async getOrLoad(
++    id: number,
++    load: () => Promise<ProductPage | null>,
++  ): Promise<ProductPage | null> {
++    const cached = await this.readOrTakeTicket(id);
++    if (cached !== null && !cached.startsWith(TICKET_PREFIX)) {
++      return JSON.parse(cached) as ProductPage;
++    }
++    const page = await load();
++    if (page && cached) await this.replaceTicket(id, cached, page);
++    return page;
++  }
++
++  /** Call it after the commit: a load that starts before the commit still reads the old data. */
++  async invalidate(ids: number[]): Promise<void> {
++    try {
++      await this.redis.del(ids.map(keyOf));
++    } catch (error) {
++      this.logger.error(
++        `Pages of products ${ids.join(', ')} may be out of date for ${PAGE_TTL_SECONDS} s: ${String(error)}`,
++      );
++    }
++  }
++
++  /** Returns a page or a ticket, or null when Redis does not answer. */
++  private async readOrTakeTicket(id: number): Promise<string | null> {
++    try {
++      let value = await this.redis.get(keyOf(id));
++      if (value === null) {
++        const ticket = TICKET_PREFIX + randomUUID();
++        // NX with GET returns the value that is already there: another load was faster.
++        value =
++          (await this.redis.set(keyOf(id), ticket, 'EX', TICKET_TTL_SECONDS, 'NX', 'GET')) ??
++          ticket;
++      }
++      reads.inc({ result: value.startsWith(TICKET_PREFIX) ? 'miss' : 'hit' });
++      return value;
++    } catch {
++      // Not logged per request: the metric counts it and the client logs a lost connection.
++      reads.inc({ result: 'error' });
++      return null;
++    }
++  }
++
++  private async replaceTicket(id: number, ticket: string, page: ProductPage): Promise<void> {
++    try {
++      await this.redis.set(keyOf(id), JSON.stringify(page), 'EX', PAGE_TTL_SECONDS, 'IFEQ', ticket);
++    } catch {
++      // The page is correct and goes to the client. The next view loads it again.
++    }
++  }
++}
+diff --git a/labs/09-cache-aside/api/src/products/products.module.ts b/labs/09-cache-aside/api/src/products/products.module.ts
+index 11a7a6c..409d7f9 100644
+--- a/labs/09-cache-aside/api/src/products/products.module.ts
++++ b/labs/09-cache-aside/api/src/products/products.module.ts
+@@ -1,5 +1,6 @@
+ import { Module } from '@nestjs/common';
+ import { TypeOrmModule } from '@nestjs/typeorm';
++import { ProductPageCache } from './product-page-cache.js';
+ import { Product } from './product.entity.js';
+ import { ProductsController } from './products.controller.js';
+ import { ProductsService } from './products.service.js';
+@@ -7,6 +8,7 @@ import { ProductsService } from './products.service.js';
+ @Module({
+   imports: [TypeOrmModule.forFeature([Product])],
+   controllers: [ProductsController],
+-  providers: [ProductsService],
++  providers: [ProductsService, ProductPageCache],
++  exports: [ProductPageCache],
+ })
+ export class ProductsModule {}
+diff --git a/labs/09-cache-aside/api/src/products/products.service.ts b/labs/09-cache-aside/api/src/products/products.service.ts
+index e6f8743..1b314ac 100644
+--- a/labs/09-cache-aside/api/src/products/products.service.ts
++++ b/labs/09-cache-aside/api/src/products/products.service.ts
+@@ -2,13 +2,21 @@ import { Injectable } from '@nestjs/common';
+ import { InjectRepository } from '@nestjs/typeorm';
+ import { Repository } from 'typeorm';
+ import { findBoughtTogether, type ProductLink } from './bought-together.js';
++import { ProductPageCache } from './product-page-cache.js';
+ import { Product } from './product.entity.js';
+ 
+-export type ProductPage = Product & { boughtTogether: ProductLink[] };
++/** As in the JSON response, so that a cached page has the same type as a loaded one. */
++export type ProductPage = Omit<Product, 'createdAt'> & {
++  createdAt: string;
++  boughtTogether: ProductLink[];
++};
+ 
+ @Injectable()
+ export class ProductsService {
+-  constructor(@InjectRepository(Product) private readonly products: Repository<Product>) {}
++  constructor(
++    @InjectRepository(Product) private readonly products: Repository<Product>,
++    private readonly pages: ProductPageCache,
++  ) {}
+ 
+   /** Reads one row more than the limit, which tells whether there is a next page. */
+   async list(page: number, limit: number): Promise<{ items: Product[]; hasNext: boolean }> {
+@@ -20,10 +28,8 @@ export class ProductsService {
+     return { items: rows.slice(0, limit), hasNext: rows.length > limit };
+   }
+ 
+-  async page(id: number): Promise<ProductPage | null> {
+-    const product = await this.products.findOneBy({ id });
+-    if (!product) return null;
+-    return { ...product, boughtTogether: await findBoughtTogether(this.products.manager, id) };
++  page(id: number): Promise<ProductPage | null> {
++    return this.pages.getOrLoad(id, () => this.loadPage(id));
+   }
+ 
+   async changePrice(id: number, priceCents: number): Promise<Product | null> {
+@@ -32,6 +38,19 @@ export class ProductsService {
+        RETURNING id, name, description, price_cents AS "priceCents", stock, created_at AS "createdAt"`,
+       [id, priceCents],
+     );
+-    return rows[0] ?? null;
++    const product = rows[0];
++    if (!product) return null;
++    await this.pages.invalidate([id]);
++    return product;
++  }
++
++  private async loadPage(id: number): Promise<ProductPage | null> {
++    const product = await this.products.findOneBy({ id });
++    if (!product) return null;
++    return {
++      ...product,
++      createdAt: product.createdAt.toISOString(),
++      boughtTogether: await findBoughtTogether(this.products.manager, id),
++    };
+   }
+ }
+diff --git a/labs/09-cache-aside/api/test/product-page-cache.test.ts b/labs/09-cache-aside/api/test/product-page-cache.test.ts
+new file mode 100644
+index 0000000..afc6e0c
+--- /dev/null
++++ b/labs/09-cache-aside/api/test/product-page-cache.test.ts
+@@ -0,0 +1,181 @@
++import 'reflect-metadata';
++import type { Server } from 'node:http';
++import type { INestApplication } from '@nestjs/common';
++import { Redis } from 'ioredis';
++import request from 'supertest';
++import { DataSource } from 'typeorm';
++import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
++import { registry } from '../src/observability/request-observer.js';
++import { ProductPageCache } from '../src/products/product-page-cache.js';
++import type { ProductPage } from '../src/products/products.service.js';
++import { startApp } from './start-app.js';
++
++let app: INestApplication<Server>;
++let dataSource: DataSource;
++let redis: Redis;
++
++beforeAll(async () => {
++  app = await startApp();
++  dataSource = app.get(DataSource);
++  redis = app.get(Redis);
++});
++
++afterAll(() => app.close());
++
++beforeEach(async () => {
++  await redis.flushall();
++  await dataSource.query('TRUNCATE order_items, orders, products, users RESTART IDENTITY CASCADE');
++  await dataSource.query(`INSERT INTO users (email, name) VALUES ('alice@example.com', 'Alice')`);
++  await dataSource.query(`
++    INSERT INTO products (name, description, price_cents, stock)
++    SELECT 'Product ' || n, 'A product', 1000, 10 FROM generate_series(1, 3) AS n
++  `);
++});
++
++async function openPage(id: number, server = app): Promise<ProductPage> {
++  const response = await request(server.getHttpServer()).get(`/api/products/${id}`).expect(200);
++  return response.body as ProductPage;
++}
++
++const changePrice = (id: number, priceCents: number, server = app) =>
++  request(server.getHttpServer()).patch(`/api/products/${id}`).send({ priceCents }).expect(200);
++
++const order = (quantities: Record<number, number>, server = app) =>
++  request(server.getHttpServer())
++    .post('/api/orders')
++    .set('X-User-Id', '1')
++    .send({
++      items: Object.entries(quantities).map(([id, quantity]) => ({
++        productId: Number(id),
++        quantity,
++      })),
++    });
++
++async function countStatements(action: () => Promise<unknown>): Promise<number> {
++  const logQuery = vi.spyOn(dataSource.logger, 'logQuery');
++  await action();
++  const count = logQuery.mock.calls.length;
++  logQuery.mockRestore();
++  return count;
++}
++
++async function countReads(result: string): Promise<number> {
++  const { values } = await registry.getSingleMetric('product_page_cache_reads_total')!.get();
++  return values.find(({ labels }) => labels.result === result)?.value ?? 0;
++}
++
++describe('product page cache', () => {
++  it('serves the second view without SQL and with the same body', async () => {
++    const [hits, misses] = [await countReads('hit'), await countReads('miss')];
++    const first = await openPage(1);
++    expect(await countStatements(async () => expect(await openPage(1)).toEqual(first))).toBe(0);
++    expect(await countReads('miss')).toBe(misses + 1);
++    expect(await countReads('hit')).toBe(hits + 1);
++  });
++
++  it('limits the life of a page', async () => {
++    await openPage(1);
++    const [key] = await redis.keys('*');
++    const ttl = await redis.ttl(String(key));
++    expect(ttl).toBeGreaterThan(50);
++    expect(ttl).toBeLessThanOrEqual(60);
++  });
++
++  it('does not cache an unknown product', async () => {
++    await request(app.getHttpServer()).get('/api/products/4').expect(404);
++    await dataSource.query(`
++      INSERT INTO products (name, description, price_cents, stock) VALUES ('New', '', 500, 1)
++    `);
++    expect(await openPage(4)).toMatchObject({ name: 'New' });
++  });
++
++  it('shows a new price at once and keeps the other pages', async () => {
++    await openPage(1);
++    await openPage(2);
++    await changePrice(1, 1250);
++    expect(await openPage(1)).toMatchObject({ priceCents: 1250 });
++    expect(await countStatements(() => openPage(2))).toBe(0);
++  });
++
++  it('shows the new stock of every ordered product at once', async () => {
++    for (const id of [1, 2, 3]) await openPage(id);
++    await order({ 1: 2, 2: 3 }).expect(201);
++    expect(await openPage(1)).toMatchObject({ stock: 8 });
++    expect(await openPage(2)).toMatchObject({ stock: 7 });
++    expect(await countStatements(() => openPage(3))).toBe(0);
++  });
++
++  it('keeps the pages when an order is rolled back', async () => {
++    await openPage(1);
++    await openPage(2);
++    await order({ 1: 1, 2: 11 }).expect(409);
++    expect(
++      await countStatements(async () => {
++        await openPage(1);
++        await openPage(2);
++      }),
++    ).toBe(0);
++  });
++
++  it.each([
++    ['price', { priceCents: 1250 }, () => changePrice(1, 1250)],
++    ['stock', { stock: 9 }, () => order({ 1: 1 }).expect(201)],
++  ])(
++    'does not store a page that was read before a change of the %s',
++    async (_, expected, change) => {
++      const old = await openPage(1);
++      await redis.flushall();
++      const served = await app.get(ProductPageCache).getOrLoad(1, async () => {
++        await change();
++        return old;
++      });
++      expect(served).toEqual(old);
++      expect(await openPage(1)).toMatchObject(expected);
++    },
++  );
++
++  it('keeps the newer page when an older load finishes last', async () => {
++    const old = await openPage(1);
++    await redis.flushall();
++    await app.get(ProductPageCache).getOrLoad(1, async () => {
++      await changePrice(1, 1250);
++      await openPage(1);
++      return old;
++    });
++    expect(await openPage(1)).toMatchObject({ priceCents: 1250 });
++  });
++
++  it('does not store a page when its ticket was evicted', async () => {
++    const old = await openPage(1);
++    await redis.flushall();
++    await app.get(ProductPageCache).getOrLoad(1, async () => {
++      await redis.flushall();
++      return old;
++    });
++    expect(await redis.dbsize()).toBe(0);
++  });
++
++  it('works without Redis', async () => {
++    const errors = await countReads('error');
++    const isolated = await startApp({ CACHE_PORT: 1 });
++    try {
++      expect(await openPage(1, isolated)).toMatchObject({ priceCents: 1000, stock: 10 });
++      await changePrice(1, 1250, isolated);
++      await order({ 1: 1 }, isolated).expect(201);
++      expect(await openPage(1, isolated)).toMatchObject({ priceCents: 1250, stock: 9 });
++      expect(await countReads('error')).toBe(errors + 2);
++    } finally {
++      await isolated.close();
++    }
++  });
++
++  it('does not wait for a Redis that stopped answering', async () => {
++    const pauseMs = 3000;
++    await redis.client('PAUSE', pauseMs, 'ALL');
++    const startedAt = performance.now();
++    expect(await openPage(1)).toMatchObject({ priceCents: 1000 });
++    await changePrice(1, 1250);
++    expect(performance.now() - startedAt).toBeLessThan(pauseMs);
++    await vi.waitFor(() => redis.ping(), { timeout: 2 * pauseMs });
++  });
++});

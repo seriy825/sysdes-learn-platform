@@ -1,0 +1,54 @@
+name: sysdes-09
+
+x-cache-env: &cache-env
+  CACHE_HOST: cache
+  CACHE_PORT: 6379
+
+# Every service comes from base. Add under a service only what this lesson changes.
+services:
+  db:
+    extends: { file: ../../base/compose.yml, service: db }
+    environment:
+      SEED_PROFILE: medium
+    cpus: 1
+
+  cache:
+    extends: { file: ../../base/blocks/redis/compose.yml, service: redis }
+
+  migrate:
+    extends: { file: ../../base/compose.yml, service: migrate }
+    build: ./api
+    environment: *cache-env
+
+  api:
+    extends: { file: ../../base/compose.yml, service: api }
+    build: ./api
+    environment: *cache-env
+    depends_on:
+      # Not service_healthy: the shop must also start when Redis does not.
+      cache: { condition: service_started }
+
+  tools:
+    extends: { file: ../../base/compose.yml, service: tools }
+    build: ./api
+    environment: *cache-env
+
+  web:
+    extends: { file: ../../base/compose.yml, service: web }
+    build: ./web
+
+  k6:
+    extends: { file: ../../base/compose.yml, service: k6 }
+    command: ['run', '--quiet', '/lesson/product-pages.js']
+    volumes: ['./load:/lesson:ro']
+
+  prometheus:
+    extends: { file: ../../base/compose.yml, service: prometheus }
+
+  grafana:
+    extends: { file: ../../base/compose.yml, service: grafana }
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:

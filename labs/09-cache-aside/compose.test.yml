@@ -1,0 +1,24 @@
+# Lint and tests. Always give a project name with -p, see the root README.
+services:
+  db:
+    extends: { file: ../../base/compose.test.yml, service: db }
+
+  cache:
+    extends: { file: ../../base/blocks/redis/compose.yml, service: redis }
+
+  api-test:
+    extends: { file: ../../base/compose.test.yml, service: api-test }
+    build: { context: ./api }
+    environment:
+      CACHE_HOST: cache
+    depends_on:
+      cache:
+        condition: service_healthy
+
+  api-lint:
+    extends: { file: ../../base/compose.test.yml, service: api-lint }
+    build: { context: ./api }
+
+  web-lint:
+    extends: { file: ../../base/compose.test.yml, service: web-lint }
+    build: { context: ./web }
