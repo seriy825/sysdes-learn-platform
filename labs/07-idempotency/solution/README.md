@@ -66,8 +66,9 @@ CREATE TABLE idempotency_keys (
 | the key is committed before the order, in its own transaction | an attempt that breaks midway leaves a key without an order, and all repeats are stuck |
 | the same, with a `catch` that deletes the key when the order fails | it helps against errors, but in a killed process no `catch` runs, and the key stays |
 | a claimed key that another request may take over after some seconds, without a check at the end | the first attempt was slow, not dead: both finish, and there are two orders |
+| a claimed key that can be taken over after some seconds, also when its purchase is finished | a late repeat takes over the key of an existing order and creates a second one |
 | the order is saved first, then the key or the answer in a second step | the process dies between the two steps, and the repeat creates a second order. A claim that expires only delays this |
-| every answer is saved under the key, also a 500 | one lost database connection, and all repeats get the old error, although no order exists. Stripe's contract allows this, ours does not |
+| every answer is saved under the key, also a 500 | one failed statement, for example after a timeout, and all repeats get the old error, although no order exists. Stripe's contract allows this, ours does not |
 | the content is not compared | a client that uses a key twice is told that its second order was placed |
 | only the products and the total number of items are compared | two quantities are exchanged, and the client gets the old order back |
 | only the first line of the order is compared | the client adds a product and gets the old order back |

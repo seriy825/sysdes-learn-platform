@@ -28,6 +28,8 @@ const OVERLAP_MS = 500;
  */
 const SLOW = { repeats: 8, intervalMs: 1_750 };
 const SLOW_SECONDS = (SLOW.repeats * SLOW.intervalMs) / 1000;
+/** The late repeat comes this long after the first answer: later than any accepted takeover. */
+const LATE_REPEAT_MS = RECOVERY_MS + 1_500;
 /** The API process that the check starts for itself, the third copy, to kill it. */
 const OWN_API = { index: 2, port: '3100', metricsPort: '9465', startTimeoutMs: 30_000 };
 const TEST_NAME = 'idempotency-check';
@@ -94,6 +96,7 @@ async function runSteps(
   creation: () => Promise<CheckResult>,
 ): Promise<CheckResult[]> {
   let everyRequestIsNew = false;
+  let early: FinishedPurchase | undefined;
   const steps: Step[] = [
     {
       title: 'Without a key every request is a new order',
@@ -116,7 +119,10 @@ async function runSteps(
     {
       title: 'A repeat after a lost answer returns the first order',
       hint: 'The client sent the same key twice. How can the server know that it has seen this key, and what did it answer then?',
-      run: repeats,
+      run: async () => {
+        early = await finishPurchase(shop);
+        return repeats(shop);
+      },
     },
     {
       title: 'A repeat that reaches the other copy of the API returns the first order',
@@ -149,9 +155,17 @@ async function runSteps(
       run: slowAttempt,
     },
     {
+      title: 'A repeat long after the purchase returns the first order',
+      hint: 'The purchase was finished when the repeat came, only some time had passed. If a repeat may take over an attempt after some seconds, how does it know that there is still something to finish?',
+      run: async () =>
+        early
+          ? lateRepeat(shop, early)
+          : { passed: false, detail: 'Not checked, because the first purchase did not work.' },
+    },
+    {
       title: 'The first attempt fails with an unexpected error: a repeat creates the order',
-      hint: 'The API lost its database connection in the middle of the first attempt, but its code went on running. What does the server remember about an attempt that failed like this, and does the repeat still get its chance?',
-      run: connectionLost,
+      hint: 'The database cancelled a statement in the middle of the first attempt, as it does after a timeout. The API and its connection live on. What does the server remember about an attempt that failed like this, and does the repeat still get its chance?',
+      run: failedStatement,
     },
     {
       title: 'The API process dies before the order is saved: a repeat creates the order',
@@ -352,12 +366,41 @@ async function slowAttempt(shop: TestShop): Promise<Outcome> {
   };
 }
 
-async function connectionLost(shop: TestShop): Promise<Outcome> {
+interface FinishedPurchase {
+  purchase: Purchase;
+  answer: Answer;
+  finishedAt: number;
+}
+
+async function finishPurchase(shop: TestShop): Promise<FinishedPurchase> {
+  const purchase = await shop.newPurchase();
+  const answer = await shop.buyFirst(0, purchase);
+  return { purchase, answer, finishedAt: performance.now() };
+}
+
+async function lateRepeat(
+  shop: TestShop,
+  { purchase, answer, finishedAt }: FinishedPurchase,
+): Promise<Outcome> {
+  // The slow attempt has normally taken longer than this, so there is nothing left to wait for.
+  await shop.pause(Math.max(0, finishedAt + LATE_REPEAT_MS - performance.now()));
+  const seconds = ((performance.now() - finishedAt) / 1000).toFixed(1);
+  const late = [await shop.buy(0, purchase), await shop.buy(1, purchase)];
+  const wrong = late.filter((repeat) => !isSame(repeat, answer));
+  const orders = await shop.countOrders(purchase);
+  const sold = await shop.countSold(purchase);
+  return {
+    passed: wrong.length === 0 && orders === 1 && sold === 1,
+    detail: `A purchase from the beginning of the check, repeated ${seconds} s later to both copies: orders ${orders}, expected 1, items taken from stock ${sold}, ${describeWrong(wrong)}.`,
+  };
+}
+
+async function failedStatement(shop: TestShop): Promise<Outcome> {
   const purchase = await shop.newPurchase();
   let attempt: Promise<Answer> | undefined;
   await shop.whileLocked(purchase, async (lockOwner) => {
     attempt = shop.buy(0, purchase);
-    await shop.endSessions(await shop.waitForBlockedBy(lockOwner));
+    await shop.cancelStatements(await shop.waitForBlockedBy(lockOwner));
   });
   const first = await attempt!;
   // The same copy: it is alive, so it must also get over the error itself.
@@ -365,7 +408,7 @@ async function connectionLost(shop: TestShop): Promise<Outcome> {
   return {
     // The API may also try again by itself. Then the first attempt already returns the order.
     passed: passed && (isOutcomeUnknown(first) || isSame(first, repeat)),
-    detail: `The first attempt lost its database connection and got ${describe(first)}. ${detail}`,
+    detail: `A statement of the first attempt was cancelled, and the client got ${describe(first)}. ${detail}`,
   };
 }
 
@@ -649,10 +692,13 @@ class TestShop {
     throw new Error('The purchase did not try to change the stock of its product.');
   }
 
-  async endSessions(sessions: number[]): Promise<void> {
-    await this.dataSource.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [
+  /** The statements fail, but the sessions and their transactions stay usable for the API. */
+  async cancelStatements(sessions: number[]): Promise<void> {
+    await this.dataSource.query('SELECT pg_cancel_backend(pid) FROM unnest($1::int[]) AS pid', [
       sessions,
     ]);
+    // PostgreSQL only sends a signal. It has to arrive before the statement gets its lock.
+    await this.pause(100);
   }
 
   /** The session of a killed client lives until its statement gets the lock. */
