@@ -27,11 +27,17 @@ interface Scenario {
   orders: number;
   /** How many requests are in flight. */
   parallel: number;
-  /** What a buyer orders. `product` is an index in the round, the order is that of the request. */
-  basket: (buyer: number) => { product: number; quantity: number }[];
+  /**
+   * What a buyer orders in a round with this stock. `product` is an index in the round, the order
+   * is that of the request.
+   */
+  basket: (buyer: number, stock: number[]) => { product: number; quantity: number }[];
   /** How many orders have to be accepted. */
   expected: number;
 }
+
+const repeat = (times: number, rounds: number[][]) =>
+  Array.from({ length: times }, () => rounds).flat();
 
 const SCENARIOS: Scenario[] = [
   {
@@ -51,23 +57,37 @@ const SCENARIOS: Scenario[] = [
     expected: 200,
   },
   {
-    title: 'Two products in one order: 300 orders, 20 at a time, one of the products runs short',
-    // The moment when a product runs out is short, so one round could miss a mistake in it.
-    // The scarce product has the higher id in one half of the rounds and the lower id in the other.
-    rounds: Array.from({ length: 10 }, (_, round) => (round % 2 === 0 ? [30, 15] : [15, 30])),
-    orders: 300,
+    title: 'Mixed orders: 640 orders for one or two products, 20 at a time',
+    // 40 orders in a round, and all of them need the product with the smaller stock. It has the
+    // higher id in one half of the rounds and the lower id in the other.
+    rounds: [
+      // Too little for everyone. The moment when a product runs out is short, so one round could
+      // miss a mistake in it.
+      ...repeat(5, [
+        [50, 30],
+        [30, 50],
+      ]),
+      // Just enough: a buyer refused by mistake is not replaced by a later one.
+      ...repeat(3, [
+        [50, 40],
+        [40, 50],
+      ]),
+    ],
+    orders: 640,
     // As many as two copies of the API can write at once. A longer queue would only add waiting
     // time when the transactions get in each other's way.
     parallel: 20,
-    // Pairs, because every second order goes to the other copy of the API.
-    basket: (buyer) => {
-      const items = [
-        { product: 0, quantity: 1 },
-        { product: 1, quantity: 1 },
-      ];
-      return buyer % 4 < 2 ? items : items.reverse();
+    // Half of the orders are for the scarce product alone. They are fewer than its stock, so some
+    // orders for both products have to succeed.
+    basket: (buyer, stock) => {
+      const scarce = { product: stock.indexOf(Math.min(...stock)), quantity: 1 };
+      const other = { product: 1 - scarce.product, quantity: 1 };
+      // Pairs, because every second order goes to the other copy of the API.
+      const pair = Math.floor(buyer / 2) % 4;
+      if (pair % 2 === 0) return [scarce];
+      return pair === 1 ? [scarce, other] : [other, scarce];
     },
-    expected: 150,
+    expected: 10 * 30 + 6 * 40,
   },
 ];
 
@@ -192,7 +212,7 @@ async function runSale(
     while (next < orders && !broken) {
       const index = next++;
       const round = Math.floor((index * rounds.length) / orders);
-      const items = basket(index).map(({ product, quantity }) => ({
+      const items = basket(index, rounds[round] ?? []).map(({ product, quantity }) => ({
         productId: productIds[round * productsPerRound + product] ?? 0,
         quantity,
       }));
@@ -325,16 +345,22 @@ function describeStock({ rounds }: Scenario, products: ProductSale[]): string[] 
   };
   if (products.length === rounds.length) return [describe(products)];
 
-  const scarcest = Math.min(...rounds.flat());
+  const scarcest = rounds.map((stock) => Math.min(...stock));
+  const isScarce = ({ before }: ProductSale, index: number) =>
+    before === scarcest[Math.floor((index * rounds.length) / products.length)];
   return [
-    `products that run short: ${describe(products.filter(({ before }) => before === scarcest))}`,
-    `the others: ${describe(products.filter(({ before }) => before !== scarcest))}`,
+    `scarce products: ${describe(products.filter(isScarce))}`,
+    `the others: ${describe(products.filter((sale, index) => !isScarce(sale, index)))}`,
   ];
 }
 
-function findProblems({ orders, expected }: Scenario, sale: Sale): Problem[] {
+function findProblems({ rounds, orders, expected }: Scenario, sale: Sale): Problem[] {
   const { answers, products, savedOrders } = sale;
   const problems: Problem[] = [];
+  const severalProducts = products.length > rounds.length;
+  const alsoOverlap = severalProducts
+    ? ' Do the same for two orders that have only one product in common.'
+    : '';
 
   if (answers.serverErrors > 0) {
     problems.push({
@@ -362,7 +388,7 @@ function findProblems({ orders, expected }: Scenario, sale: Sale): Problem[] {
   if (oversold > 0) {
     problems.push({
       text: `Oversold: ${oversold} pieces that the shop never had.`,
-      hint: 'Follow two orders that arrive at the same moment, step by step. What does each of them know about the stock when it decides?',
+      hint: `Follow two orders that arrive at the same moment, step by step. What does each of them know about the stock when it decides?${alsoOverlap}`,
     });
   }
 
@@ -377,7 +403,7 @@ function findProblems({ orders, expected }: Scenario, sale: Sale): Problem[] {
   if (mismatch && oversold === 0) {
     problems.push({
       text: 'The stock went down by a different number of pieces than the orders contain.',
-      hint: 'What happens to a change of the stock if another order writes at the same moment, or if its own order fails halfway?',
+      hint: `What happens to a change of the stock if another order writes at the same moment, or if its own order fails halfway? Follow the steps.${alsoOverlap}`,
     });
   }
   const incomplete = answers.accepted > expected && oversold === 0;
