@@ -17,102 +17,126 @@ const CLEANUP_HINT =
 const PRODUCT_PREFIX = 'make check: ';
 const BUYER_DOMAIN = '@make-check.invalid';
 
-interface Scenario {
-  title: string;
-  /**
-   * The sale is repeated in rounds, one after another, each time with new products. A round lists
-   * the stock of its products in the order of their ids.
-   */
-  rounds: number[][];
-  orders: number;
-  /** How many requests are in flight. */
-  parallel: number;
-  /**
-   * What a buyer orders in a round with this stock. `product` is an index in the round, the order
-   * is that of the request.
-   */
-  basket: (buyer: number, stock: number[]) => { product: number; quantity: number }[];
-  /** How many orders have to be accepted. */
-  expected: number;
+/** One line of an order. `product` is an index in the stock of the round. */
+interface Line {
+  product: number;
+  quantity: number;
 }
 
-const repeat = (times: number, rounds: number[][]) =>
-  Array.from({ length: times }, () => rounds).flat();
+interface Round {
+  /** Shown with the counts when a scenario has different rounds. */
+  label?: string;
+  /** Pieces of every product before the sale, in the order of the product ids. */
+  stock: number[];
+  /** The lines of every order, as they stand in the request. */
+  orders: Line[][];
+}
+
+interface Scenario {
+  title: string;
+  /** How many requests are in flight. */
+  parallel: number;
+  /** Sold one after another, each round with new products. */
+  rounds: Round[];
+}
 
 const SCENARIOS: Scenario[] = [
   {
     title: 'Last items: 500 parallel orders for 100 pieces',
-    rounds: [[100]],
-    orders: 500,
     parallel: 500,
-    basket: () => [{ product: 0, quantity: 1 }],
-    expected: 100,
+    rounds: [{ stock: [100], orders: repeat(500, () => [{ product: 0, quantity: 1 }]) }],
   },
   {
     title: 'Enough for everyone: 200 parallel orders of 2 pieces, 400 in stock',
-    rounds: [[400]],
-    orders: 200,
     parallel: 200,
-    basket: () => [{ product: 0, quantity: 2 }],
-    expected: 200,
+    rounds: [{ stock: [400], orders: repeat(200, () => [{ product: 0, quantity: 2 }]) }],
   },
   {
-    title: 'Mixed orders: 640 orders for one or two products, 20 at a time',
-    // 40 orders in a round, and all of them need the product with the smaller stock. It has the
-    // higher id in one half of the rounds and the lower id in the other.
-    rounds: [
-      // Too little for everyone. The moment when a product runs out is short, so one round could
-      // miss a mistake in it.
-      ...repeat(5, [
-        [50, 30],
-        [30, 50],
-      ]),
-      // Just enough: a buyer refused by mistake is not replaced by a later one.
-      ...repeat(3, [
-        [50, 40],
-        [40, 50],
-      ]),
-    ],
-    orders: 640,
+    title: 'Mixed orders: one or two products, 1 to 3 pieces, 20 orders at a time',
     // As many as two copies of the API can write at once. A longer queue would only add waiting
     // time when the transactions get in each other's way.
     parallel: 20,
-    // Half of the orders are for the scarce product alone. They are fewer than its stock, so some
-    // orders for both products have to succeed.
-    basket: (buyer, stock) => {
-      const scarce = { product: stock.indexOf(Math.min(...stock)), quantity: 1 };
-      const other = { product: 1 - scarce.product, quantity: 1 };
-      // Pairs, because every second order goes to the other copy of the API.
-      const pair = Math.floor(buyer / 2) % 4;
-      if (pair % 2 === 0) return [scarce];
-      return pair === 1 ? [scarce, other] : [other, scarce];
-    },
-    expected: 10 * 30 + 6 * 40,
+    rounds: [
+      // The moment when a product runs out is short, so one round could miss a mistake in it.
+      ...repeat(12, (round) => ({
+        label: 'too little stock',
+        stock: [36, 36],
+        orders: mixedOrders(round),
+      })),
+      // Here nobody can take the place of a buyer who was refused by mistake.
+      ...repeat(6, (round) => ({
+        label: 'exactly enough',
+        stock: [72, 72],
+        orders: mixedOrders(round),
+      })),
+    ],
   },
 ];
 
-type Answer = { status: number; code?: string } | null;
+function repeat<T>(times: number, create: (index: number) => T): T[] {
+  return Array.from({ length: times }, (_, index) => create(index));
+}
 
-interface Answers {
-  accepted: number;
-  refused: number;
-  serverErrors: number;
-  unanswered: number;
-  /** Any other status, for example a 409 without the code OUT_OF_STOCK. */
-  unexpected: string[];
+/**
+ * 48 orders for 72 pieces of each of two products: only the first, only the second, or both in
+ * either sequence, with all combinations of quantities. Every run sends the same orders.
+ */
+function mixedOrders(round: number): Line[][] {
+  return repeat(48, (index) => {
+    // Pairs, because every second order goes to the other copy of the API: both get all 24 kinds.
+    // The step of 7 mixes the kinds, and every round starts with another one.
+    const kind = (Math.floor(index / 2) * 7 + round) % 24;
+    const quantity = 1 + (Math.floor(kind / 4) % 3);
+    const otherQuantity = 1 + ((quantity + Math.floor(kind / 12)) % 3);
+    const first = { product: 0, quantity };
+    const second = { product: 1, quantity: otherQuantity };
+    switch (kind % 4) {
+      case 0:
+        return [first];
+      case 1:
+        return [second];
+      case 2:
+        return [first, second];
+      default:
+        return [second, first];
+    }
+  });
+}
+
+/** `unexpected` is any other status, for example a 409 without the code OUT_OF_STOCK. */
+type Outcome = 'accepted' | 'refused' | 'serverError' | 'unanswered' | 'unexpected';
+
+interface Answer {
+  outcome: Outcome;
+  /** For messages. */
+  description: string;
+}
+
+interface SentOrder {
+  buyerId: number;
+  items: CreateOrderItemDto[];
+  answer: Answer;
+}
+
+interface SavedLine {
+  buyerId: number;
+  /** Null in an order without items. */
+  productId: number | null;
+  quantity: number | null;
 }
 
 interface ProductSale {
+  id: number;
+  label?: string;
   before: number;
   after: number;
   ordered: number;
 }
 
 interface Sale {
-  answers: Answers;
-  /** In the order of their ids, round after round. */
+  orders: SentOrder[];
   products: ProductSale[];
-  savedOrders: number;
+  savedLines: SavedLine[];
 }
 
 interface Problem {
@@ -132,14 +156,14 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
   const apiUrls = [apiUrl, `http://127.0.0.1:${SECOND_COPY.port}`];
 
   const results: CheckResult[] = [];
-  let unanswered = 0;
+  let everyoneAnswered = true;
   let cleaned: boolean;
   try {
     for (const scenario of SCENARIOS) {
       console.log(`${scenario.title}...`);
       const sale = await runSale(dataSource, apiUrls, scenario);
       results.push(judge(scenario, sale));
-      unanswered += sale.answers.unanswered;
+      everyoneAnswered &&= withOutcome(sale, 'unanswered').length === 0;
     }
   } finally {
     await secondCopy.terminate();
@@ -159,7 +183,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
 
   console.log('Checking that an order can be created...\n');
   results.push(
-    unanswered === 0
+    everyoneAnswered
       ? await checkOrderCreation(context)
       : {
           title: 'Creating an order works',
@@ -197,54 +221,87 @@ async function startSecondCopy(): Promise<Worker> {
 async function runSale(
   dataSource: DataSource,
   apiUrls: string[],
-  { rounds, orders, parallel, basket }: Scenario,
+  { rounds, parallel }: Scenario,
 ): Promise<Sale> {
-  const stock = rounds.flat();
-  const productsPerRound = stock.length / rounds.length;
+  const stock = rounds.flatMap((round) => round.stock);
   const productIds = await createProducts(dataSource, stock);
-  const buyerIds = await createBuyers(dataSource, orders);
+  const buyerIds = await createBuyers(dataSource, rounds.flatMap(({ orders }) => orders).length);
 
-  const responses: Answer[] = [];
-  let next = 0;
+  // The products and buyers were created in this order, round after round.
+  const labels = rounds.flatMap((round) => round.stock.map(() => round.label));
+  let firstProduct = 0;
+  const baskets = rounds.flatMap((round) => {
+    const offset = firstProduct;
+    firstProduct += round.stock.length;
+    return round.orders.map((lines) =>
+      lines.map(({ product, quantity }) => ({
+        productId: productIds[offset + product] ?? 0,
+        quantity,
+      })),
+    );
+  });
+
+  const orders = await sendOrders(apiUrls, buyerIds, baskets, parallel);
+  const savedLines = await readSavedLines(dataSource, buyerIds);
+  const stockAfter = await readStock(dataSource, productIds);
+  return {
+    orders,
+    savedLines,
+    products: productIds.map((id, index) => ({
+      id,
+      label: labels[index],
+      before: stock[index] ?? 0,
+      after: stockAfter.get(id) ?? 0,
+      ordered: savedLines
+        .filter(({ productId }) => productId === id)
+        .reduce((sum, { quantity }) => sum + (quantity ?? 0), 0),
+    })),
+  };
+}
+
+/** One order per buyer. Every second one goes to the other copy of the API. */
+async function sendOrders(
+  apiUrls: string[],
+  buyerIds: number[],
+  baskets: CreateOrderItemDto[][],
+  parallel: number,
+): Promise<SentOrder[]> {
+  const sent: SentOrder[] = [];
+  const queue = baskets.entries();
   let broken = false;
   const worker = async (): Promise<void> => {
-    // After an error the verdict is clear, so the remaining orders are not sent.
-    while (next < orders && !broken) {
-      const index = next++;
-      const round = Math.floor((index * rounds.length) / orders);
-      const items = basket(index, rounds[round] ?? []).map(({ product, quantity }) => ({
-        productId: productIds[round * productsPerRound + product] ?? 0,
-        quantity,
-      }));
-      const apiUrl = apiUrls[index % apiUrls.length] ?? '';
-      const response = await placeOrder(apiUrl, buyerIds[index] ?? 0, items);
-      responses.push(response);
-      broken ||= response === null || response.status >= 500;
+    for (const [index, items] of queue) {
+      const buyerId = buyerIds[index] ?? 0;
+      const answer = await placeOrder(apiUrls[index % apiUrls.length] ?? '', buyerId, items);
+      sent.push({ buyerId, items, answer });
+      // After an error the verdict is clear, so the remaining orders are not sent.
+      broken ||= answer.outcome === 'serverError' || answer.outcome === 'unanswered';
+      if (broken) return;
     }
   };
-  await Promise.all(Array.from({ length: parallel }, worker));
+  await Promise.all(repeat(parallel, worker));
+  return sent;
+}
 
-  const [saved] = await dataSource.query<{ count: number }[]>(
-    'SELECT count(*) FROM orders WHERE user_id = ANY ($1)',
+function readSavedLines(dataSource: DataSource, buyerIds: number[]): Promise<SavedLine[]> {
+  return dataSource.query<SavedLine[]>(
+    `SELECT o.user_id AS "buyerId", i.product_id AS "productId", i.quantity
+     FROM orders AS o
+     LEFT JOIN order_items AS i ON i.order_id = o.id
+     WHERE o.user_id = ANY ($1)`,
     [buyerIds],
   );
-  const rows = await dataSource.query<{ stock: number; ordered: number }[]>(
-    `SELECT p.stock,
-            (SELECT coalesce(sum(i.quantity), 0) FROM order_items AS i WHERE i.product_id = p.id) AS ordered
-     FROM products AS p
-     WHERE p.id = ANY ($1)
-     ORDER BY p.id`,
+}
+
+async function readStock(
+  dataSource: DataSource,
+  productIds: number[],
+): Promise<Map<number, number>> {
+  const rows = await dataSource.query<{ id: number; stock: number }[]>(
+    'SELECT id, stock FROM products WHERE id = ANY ($1)',
     [productIds],
   );
-  return {
-    answers: countAnswers(responses),
-    products: rows.map((row, index) => ({
-      before: stock[index] ?? 0,
-      after: row.stock,
-      ordered: row.ordered,
-    })),
-    savedOrders: saved?.count ?? 0,
-  };
+  return new Map(rows.map(({ id, stock }) => [id, stock]));
 }
 
 async function createProducts(dataSource: DataSource, stock: number[]): Promise<number[]> {
@@ -268,7 +325,6 @@ async function createBuyers(dataSource: DataSource, count: number): Promise<numb
   return rows.map(({ id }) => id);
 }
 
-/** Null when there is no answer: a timeout or a broken connection. */
 async function placeOrder(
   apiUrl: string,
   buyerId: number,
@@ -281,17 +337,23 @@ async function placeOrder(
       body: JSON.stringify({ items }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-    const body = await response.text();
-    return {
-      status: response.status,
-      code: response.status === 409 ? conflictCode(body) : undefined,
-    };
+    return classify(response.status, await response.text());
   } catch {
-    return null;
+    return { outcome: 'unanswered', description: 'a timeout or a broken connection' };
   }
 }
 
-function conflictCode(body: string): string | undefined {
+function classify(status: number, body: string): Answer {
+  if (status === 201) return { outcome: 'accepted', description: '201' };
+  if (status >= 500) return { outcome: 'serverError', description: String(status) };
+  const code = errorCode(body);
+  return {
+    outcome: status === 409 && code === 'OUT_OF_STOCK' ? 'refused' : 'unexpected',
+    description: `${status} ${code ?? 'without a code'}`,
+  };
+}
+
+function errorCode(body: string): string | undefined {
   try {
     return (JSON.parse(body) as { code?: string } | null)?.code;
   } catch {
@@ -299,121 +361,135 @@ function conflictCode(body: string): string | undefined {
   }
 }
 
-function countAnswers(responses: Answer[]): Answers {
-  const answers: Answers = {
-    accepted: 0,
-    refused: 0,
-    serverErrors: 0,
-    unanswered: 0,
-    unexpected: [],
-  };
-  for (const response of responses) {
-    if (!response) answers.unanswered += 1;
-    else if (response.status === 201) answers.accepted += 1;
-    else if (response.status === 409 && response.code === 'OUT_OF_STOCK') answers.refused += 1;
-    else if (response.status >= 500) answers.serverErrors += 1;
-    else answers.unexpected.push(`${response.status} ${response.code ?? 'without a code'}`);
-  }
-  return answers;
+function withOutcome({ orders }: Sale, outcome: Outcome): SentOrder[] {
+  return orders.filter(({ answer }) => answer.outcome === outcome);
 }
 
-function judge(scenario: Scenario, sale: Sale): CheckResult {
-  const { accepted, refused, serverErrors, unanswered, unexpected } = sale.answers;
-  const problems = findProblems(scenario, sale);
-  const sent = accepted + refused + serverErrors + unanswered + unexpected.length;
+function judge({ title, rounds }: Scenario, sale: Sale): CheckResult {
+  const problems = [
+    ...findWrongAnswers(sale),
+    ...findStockProblems(sale, rounds.length > 1),
+    ...findUnsavedOrders(sale),
+  ];
+  const count = (outcome: Outcome) => withOutcome(sale, outcome).length;
   const counts = [
-    `orders sent: ${sent}`,
-    `accepted: ${accepted}`,
-    `refused: ${refused}`,
-    `errors 5xx: ${serverErrors}`,
-    `other: ${unanswered + unexpected.length}`,
-    ...describeStock(scenario, sale.products),
+    `orders sent: ${sale.orders.length}`,
+    `accepted: ${count('accepted')}`,
+    `refused: ${count('refused')}`,
+    `errors 5xx: ${count('serverError')}`,
+    `other: ${count('unanswered') + count('unexpected')}`,
   ];
   return {
-    title: scenario.title,
+    title,
     passed: problems.length === 0,
-    detail: [`${counts.join('; ')}.`, ...problems.map(({ text }) => text)].join('\n   '),
+    detail: [
+      `${counts.join('; ')}.`,
+      ...describeStock(sale.products),
+      ...problems.map(({ text }) => text),
+    ].join('\n   '),
     hint: problems.map(({ hint }) => hint).join('\n   Hint: '),
   };
 }
 
-/** Totals over all rounds. With two products they are split into the scarce and the other one. */
-function describeStock({ rounds }: Scenario, products: ProductSale[]): string[] {
-  const describe = (group: ProductSale[]) => {
-    const total = (key: keyof ProductSale) => group.reduce((sum, sale) => sum + sale[key], 0);
-    return `stock ${total('before')} → ${total('after')}, pieces in orders: ${total('ordered')}`;
-  };
-  if (products.length === rounds.length) return [describe(products)];
-
-  const scarcest = rounds.map((stock) => Math.min(...stock));
-  const isScarce = ({ before }: ProductSale, index: number) =>
-    before === scarcest[Math.floor((index * rounds.length) / products.length)];
-  return [
-    `scarce products: ${describe(products.filter(isScarce))}`,
-    `the others: ${describe(products.filter((sale, index) => !isScarce(sale, index)))}`,
-  ];
+/** One line per kind of round, with the totals of all its products. */
+function describeStock(products: ProductSale[]): string[] {
+  const labels = [...new Set(products.map(({ label }) => label))];
+  return labels.map((label) => {
+    const group = products.filter((product) => product.label === label);
+    const total = (key: 'before' | 'after' | 'ordered') =>
+      group.reduce((sum, product) => sum + product[key], 0);
+    const name = label === undefined ? 'Stock' : `Rounds with ${label}: stock`;
+    return `${name} ${total('before')} → ${total('after')}, pieces in orders: ${total('ordered')}.`;
+  });
 }
 
-function findProblems({ rounds, orders, expected }: Scenario, sale: Sale): Problem[] {
-  const { answers, products, savedOrders } = sale;
+function findWrongAnswers(sale: Sale): Problem[] {
   const problems: Problem[] = [];
-  const severalProducts = products.length > rounds.length;
-  const alsoOverlap = severalProducts
-    ? ' Do the same for two orders that have only one product in common.'
-    : '';
-
-  if (answers.serverErrors > 0) {
+  const serverErrors = withOutcome(sale, 'serverError');
+  if (serverErrors.length > 0) {
     problems.push({
-      text: `Server errors: ${answers.serverErrors}. A buyer has to get either an order or a clear refusal.`,
-      hint: 'Find the error in docker compose logs api. What did the database refuse to do, and what should the API do with such an answer?',
+      text: `Server errors: ${serverErrors.length}. A buyer has to get either an order or a clear refusal.`,
+      hint: 'Find the error in docker compose logs api. The second copy of the API writes no log, so if there is no error, run make check again. What did the database refuse to do, and what should the API do with such an answer?',
     });
   }
-  if (answers.unanswered > 0) {
+
+  const unanswered = withOutcome(sale, 'unanswered');
+  if (unanswered.length > 0) {
     problems.push({
-      text: `Requests without an answer: ${answers.unanswered}. The connection broke or ${REQUEST_TIMEOUT_MS / 1000} s passed.`,
+      text: `Requests without an answer: ${unanswered.length}. The connection broke or ${REQUEST_TIMEOUT_MS / 1000} s passed.`,
       hint: 'What does a request wait for, and what does it hold while it waits? Think of rows and of connections in the pool.',
     });
   }
-  if (answers.unexpected.length > 0) {
+
+  const unexpected = withOutcome(sale, 'unexpected');
+  if (unexpected.length > 0) {
     problems.push({
-      text: `Unexpected answers: ${answers.unexpected.length}, for example ${answers.unexpected[0]}.`,
+      text: `Unexpected answers: ${unexpected.length}, for example ${unexpected[0]?.answer.description}.`,
       hint: 'The API contract has not changed: 201 for an order, 409 with the code OUT_OF_STOCK when there is not enough stock.',
     });
   }
 
+  // The stock only goes down during a sale, so what is left at the end was there all the time.
+  const left = new Map(sale.products.map(({ id, after }) => [id, after]));
+  const wronglyRefused = withOutcome(sale, 'refused').filter(({ items }) =>
+    items.every(({ productId, quantity }) => quantity <= (left.get(productId) ?? 0)),
+  );
+  if (wronglyRefused.length > 0) {
+    problems.push({
+      text: `Wrongly refused: ${wronglyRefused.length} buyers. Everything they wanted is still in stock.`,
+      hint: 'Which situations end in OUT_OF_STOCK in your code? Only a real shortage should. What should happen to an order that ran into another one while there is still stock?',
+    });
+  }
+  return problems;
+}
+
+function findStockProblems({ products }: Sale, mixed: boolean): Problem[] {
   const oversold = products.reduce(
     (sum, { before, ordered }) => sum + Math.max(0, ordered - before),
     0,
   );
+  const alsoMixed = mixed
+    ? ' Do the same for two orders that differ: in the quantity, or with only one product in common.'
+    : '';
   if (oversold > 0) {
-    problems.push({
-      text: `Oversold: ${oversold} pieces that the shop never had.`,
-      hint: `Follow two orders that arrive at the same moment, step by step. What does each of them know about the stock when it decides?${alsoOverlap}`,
-    });
+    return [
+      {
+        text: `Oversold: ${oversold} pieces that the shop never had.`,
+        hint: `Follow two orders that arrive at the same moment, step by step. What does each of them know about the stock when it decides?${alsoMixed}`,
+      },
+    ];
   }
+  if (products.some(({ before, after, ordered }) => before - after !== ordered)) {
+    return [
+      {
+        text: 'The stock went down by a different number of pieces than the orders contain.',
+        hint: `What happens to a change of the stock if another order writes at the same moment, or if its own order fails halfway? Follow the steps.${alsoMixed}`,
+      },
+    ];
+  }
+  return [];
+}
 
-  if (answers.refused > orders - expected) {
-    problems.push({
-      text: `Wrongly refused: ${answers.refused - (orders - expected)} buyers, although there was enough stock for them.`,
-      hint: 'Which situations end in OUT_OF_STOCK in your code? Only a real shortage should. What should happen to an order that ran into another one while there is still stock?',
-    });
-  }
-
-  const mismatch = products.some(({ before, after, ordered }) => before - after !== ordered);
-  if (mismatch && oversold === 0) {
-    problems.push({
-      text: 'The stock went down by a different number of pieces than the orders contain.',
-      hint: `What happens to a change of the stock if another order writes at the same moment, or if its own order fails halfway? Follow the steps.${alsoOverlap}`,
-    });
-  }
-  const incomplete = answers.accepted > expected && oversold === 0;
-  if ((savedOrders !== answers.accepted || incomplete) && answers.unanswered === 0) {
-    problems.push({
-      text: `Orders accepted by the API: ${answers.accepted}, saved in the database: ${savedOrders}, possible with this stock: ${expected}.`,
+/** An accepted order is saved exactly as it was sent, any other one is not saved at all. */
+function findUnsavedOrders({ orders, savedLines }: Sale): Problem[] {
+  const describe = (lines: { productId: number | null; quantity: number | null }[]) =>
+    lines
+      .map(({ productId, quantity }) => `${productId}: ${quantity}`)
+      .sort()
+      .join();
+  const wrong = orders.filter(({ buyerId, items, answer }) => {
+    // Without an answer nobody knows what happened to the order.
+    if (answer.outcome === 'unanswered') return false;
+    const saved = savedLines.filter((line) => line.buyerId === buyerId);
+    return describe(saved) !== describe(answer.outcome === 'accepted' ? items : []);
+  });
+  if (wrong.length === 0) return [];
+  return [
+    {
+      text: `Orders that are saved differently from the answer of the API: ${wrong.length}.`,
       hint: 'A refused order must leave nothing behind, and an accepted one must be saved in full.',
-    });
-  }
-  return problems;
+    },
+  ];
 }
 
 /**
