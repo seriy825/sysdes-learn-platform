@@ -44,7 +44,7 @@ After a code change, run `make up`, then `make check`.
 
 - 500 parallel orders for 100 pieces: exactly 100 are accepted, 400 are refused with 409 `OUT_OF_STOCK`, the stock is 0;
 - as many pieces as the buyers want: nobody is refused;
-- mixed orders at the same time: some buyers want one product, others the same product together with a second one, listed in either sequence. Exactly as many orders are accepted as the scarcer product allows, the others are refused with 409 `OUT_OF_STOCK`. No 5xx, an order takes all its products or none, and the stock goes down by exactly the pieces in the orders;
+- mixed orders at the same time: one or two products, listed in either sequence, 1 to 3 pieces of each. When the stock is exactly enough, everyone gets an order. When it is too little, nobody is refused whose order would still fit into the stock that is left at the end. No 5xx, an order is saved in full or not at all, and the stock goes down by exactly the pieces in the orders;
 - creating an order still works.
 
 The check creates its own products and buyers and deletes them at the end.
@@ -110,10 +110,12 @@ Choose one. The PostgreSQL pages in the resources describe the behavior you need
 </details>
 
 <details>
-<summary>Hint 5: the first scenarios pass, but mixed orders do not</summary>
+<summary>Hint 5: you changed the code, but the check still does not pass</summary>
 
-- **The shop still oversells.** Take an order for A and an order for A and B that arrive together. At which moment does one of them notice the other? Is it early enough, whichever product comes first?
-- **5xx.** Look for `deadlock detected` in `docker compose logs api`. One order holds A and waits for B, another holds B and waits for A. What if everybody took them in the same order?
+- **The shop still oversells, but only with mixed orders.** Take an order for A and an order for A and B that arrive together. At which moment does one of them notice the other? Is it early enough, whichever product comes first?
+- **5xx.** Look for the error in `docker compose logs api`.
+  - `deadlock detected`: one order holds A and waits for B, another holds B and waits for A. What if everybody took them in the same order?
+  - `violates check constraint`: the database had to stop a sale that your code allowed. What exactly does your code compare the stock with, and when? Try it with 1 piece left and a buyer who wants 2.
 - **Buyers are refused although there is stock.** A conflict with another order is not a shortage, and neither is a deadlock. Try again, and more than a few times: see the measurements below.
 - **The stock went down more than the orders contain.** An order took the first product, failed on the second one and did not give the first one back.
 
