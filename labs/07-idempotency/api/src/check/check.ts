@@ -63,7 +63,7 @@ export async function runChecks(context: CheckContext): Promise<CheckReport> {
     second,
     `http://127.0.0.1:${OWN_API.port}`,
   ]);
-  // Not `once`: a second Ctrl+C must not stop the cleanup.
+  // Not `once`: docker compose sends the signal twice, and the second one must not stop the cleanup.
   process.on('SIGINT', () => {
     shop.stop.abort(interruption);
   });
