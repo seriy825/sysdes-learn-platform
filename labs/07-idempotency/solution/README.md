@@ -51,7 +51,7 @@ CREATE TABLE idempotency_keys (
 
 **The saved answer** has the type `json`, not `jsonb`: `json` keeps the text as it was, so a repeat gets the same bytes.
 
-**An empty key or one longer than 255 characters** gets 400. A client with such a bug should learn about it at once.
+**An empty key or one longer than 255 characters** gets 400. A client with such a bug should learn about it at once. The length counts bytes, so a letter outside of ASCII counts more than once.
 
 **Lifetime.** Every copy of the API deletes keys older than 24 hours, when it starts and then once an hour. Two copies may do it at the same time: a row is deleted only once, and the other copy finds nothing. A repeat that arrives after that is a new purchase, so clients must stop retrying long before.
 
@@ -65,13 +65,17 @@ CREATE TABLE idempotency_keys (
 | a key that is unique for all users | the second user gets the answer to the order of the first one |
 | the key is committed before the order, in its own transaction | an attempt that breaks midway leaves a key without an order, and all repeats are stuck |
 | the same, with a `catch` that deletes the key when the order fails | it helps against errors, but in a killed process no `catch` runs, and the key stays |
+| a claimed key that another request may take over after some seconds, without a check at the end | the first attempt was slow, not dead: both finish, and there are two orders |
+| the order is saved first, then the key or the answer in a second step | the process dies between the two steps, and the repeat creates a second order. A claim that expires only delays this |
 | the content is not compared | a client that uses a key twice is told that its second order was placed |
+| only the first line of the order is compared | the client adds a product and gets the old order back |
 | the key is looked up or saved after the stock check | a repeat for the last item gets `OUT_OF_STOCK`, although the customer has bought it |
 
 ## Other correct variants
 
-- **A key column on `orders`** with `UNIQUE (user_id, key)`, building the answer from the order. There is no second table and nothing to delete. But a repeat shows the order as it is now, not the first answer. And the stock check needs care: a repeat that waited for the product row has to look for the order again.
+- **A key column on `orders`** with `UNIQUE (user_id, key)`, building the answer from the order. There is no second table and nothing to delete. A repeat shows the order as it is now: if it was paid or a product was renamed in between, the body differs from the first answer. The contract allows this. The stock check needs care: a repeat that waited for the product row has to look for the order again.
 - **409 instead of waiting**, for example with `pg_try_advisory_xact_lock`. The repeat gets its answer at once and holds no connection, but the client has to try again.
+- **Two phases with a lease and a token.** The key is claimed in its own transaction with a random token, and a repeat may take it over after some seconds with a new token. The order and the answer are saved in one transaction, and only if the token is still the same. A slow attempt that lost its key rolls back. This is more code, but no repeat has to wait on a connection. It is the way to go when the work is long.
 
 ## The price and the limits
 
