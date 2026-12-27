@@ -44,8 +44,8 @@ Every lesson lives in its own folder with its own copy of the API, its own datab
 |---|---|---|
 | 01 | [Baseline: load testing and basic observability](labs/01-baseline/README.md) | ready |
 | 02 | [Indexes and query plans](labs/02-indexes/README.md) | ready |
-| 03 | [N+1 queries](docs/topics.md#03-n1-queries) | planned |
-| 04 | [Pagination: offset vs keyset (cursor)](docs/topics.md#04-pagination-offset-vs-keyset-cursor) | planned |
+| 03 | [N+1 queries](labs/03-n-plus-one/README.md) | ready |
+| 04 | [Pagination: offset vs keyset (cursor)](labs/04-pagination/README.md) | ready |
 | 05 | [Connection pooling](docs/topics.md#05-connection-pooling) | planned |
 | 06 | [Race conditions: overselling stock](docs/topics.md#06-race-conditions-overselling-stock) | planned |
 | 07 | [Idempotency](docs/topics.md#07-idempotency) | planned |
