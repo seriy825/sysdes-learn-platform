@@ -1,0 +1,55 @@
+name: sysdes-08
+
+# Every service comes from base. Add under a service only what this lesson changes.
+services:
+  db:
+    extends: { file: ../../base/compose.yml, service: db }
+    environment:
+      SEED_PROFILE: small
+
+  migrate:
+    extends: { file: ../../base/compose.yml, service: migrate }
+    build: ./api
+
+  api:
+    extends: { file: ../../base/compose.yml, service: api }
+    build: ./api
+    cpus: 0.5
+    deploy:
+      replicas: ${API_REPLICAS:-3}
+
+  lb:
+    extends: { file: ../../base/blocks/lb/compose.yml, service: lb }
+
+  tools:
+    extends: { file: ../../base/compose.yml, service: tools }
+    build: ./api
+    environment:
+      API_URL: http://lb:3000
+
+  web:
+    extends: { file: ../../base/compose.yml, service: web }
+    build: ./web
+    environment:
+      API_URL: http://lb:3000
+    depends_on:
+      lb: { condition: service_healthy }
+
+  k6:
+    extends: { file: ../../base/compose.yml, service: k6 }
+    command: ['run', '--quiet', '/lesson/sessions.js']
+    environment:
+      BASE_URL: http://lb:3000
+    volumes:
+      - ./load:/lesson:ro
+
+  prometheus:
+    extends: { file: ../../base/compose.yml, service: prometheus }
+
+  grafana:
+    extends: { file: ../../base/compose.yml, service: grafana }
+
+volumes:
+  db-data:
+  prometheus-data:
+  grafana-data:
