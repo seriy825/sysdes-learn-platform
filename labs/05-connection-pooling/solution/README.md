@@ -26,7 +26,7 @@ The second half is hidden behind the first one. The pool has no acquire timeout,
 
 **1. The pool size comes from a budget** (`compose.yml`). The server has 30 connections, 3 of them are the superuser reserve. We give the API 16 and leave the rest for `psql`, migrations and backups. 16 / 4 replicas = 4 per replica. The pool size and the number of replicas belong together: change both or none. A pool of 5 passes the check too, with exactly 20 connections.
 
-**2. The wait has a limit** (`config.ts`, `data-source-options.ts`). `DB_ACQUIRE_TIMEOUT_MS` is validated like all other settings, and zero is not allowed, because it means "no limit". TypeORM passes it to node-postgres as `connectionTimeoutMillis`. It covers the wait for a free connection of the pool and the opening of a new one. In our runs the p95 of a whole request under load was 0.5-0.8 s, so 2 s does not hurt normal traffic.
+**2. The wait has a limit** (`config.ts`, `data-source-options.ts`). `DB_ACQUIRE_TIMEOUT_MS` is validated like all other settings, and zero is not allowed, because it means "no limit". TypeORM passes it to node-postgres as `connectionTimeoutMillis`. It covers the wait for a free connection of the pool and the opening of a new one. In our runs the p95 of a whole request under load was 0.5-1.2 s, depending on the machine, and no request ran into the limit of 2 s.
 
 **3. The refusal is honest** (`pool-exhausted.filter.ts`). One exception filter turns "no connection" into a 503 with `Retry-After`, for all endpoints. It recognizes only the acquire timeout of the pool and the PostgreSQL code `53300` (too many connections). All other errors keep their status: a broken query is still a 500. The reason goes to the log as a warning. Watch these warnings: the errors no longer show up as 500.
 
@@ -40,7 +40,7 @@ The filter compares error messages, because node-postgres gives its timeout erro
 - Only a smaller pool: no errors and 16 connections, but the wait is endless.
 - A pool of 1: fast enough in this load, but one slow order stops its whole replica.
 - Pool and timeout without the filter: the requests end in time, but a 500 tells the client that the server is broken, not that a retry makes sense.
-- Fewer replicas: fewer connections, but also less capacity. In our run 2 replicas served 985 requests per second instead of about 1,800.
+- Fewer replicas: fewer connections, but also less capacity. 2 replicas served 985 requests per second where 4 served about 1,700, and in another, slower session 704 instead of about 1,100.
 
 </details>
 

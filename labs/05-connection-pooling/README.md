@@ -29,7 +29,7 @@ make seed                          # profile small, a few seconds
 make load VUS=200 DURATION=30s     # shows the symptom
 ```
 
-Run all the commands below in this folder. This lesson has its own load, `load/rush.js`: every virtual user sends the next request without a pause. `make load` ends with an error while requests fail. After a load wait about 10 seconds before the next command: until then the database may refuse it too, and `make up` or `make load` fails with the same message. `make check` waits by itself.
+Run all the commands below in this folder. This lesson has its own load, `load/rush.js`: every virtual user sends the next request without a pause. `make load` ends with an error while requests fail. After a load wait about 10 seconds before the next command, because until then the database may refuse it too. `make load` then fails with `sorry, too many clients already`. `make up` says only `service "migrate" didn't complete successfully: exit 1`: your migrations are fine, `docker compose logs migrate` shows the same refusal. Repeat the command a little later. `make check` waits by itself.
 
 ## Task
 
@@ -115,20 +115,23 @@ An error that no code handles becomes a 500: "there is a bug in the server". Her
 <details>
 <summary>Open after your own attempt: a comparison of the variants</summary>
 
-Measured with `make check`: 200 parallel requests for 15 s, then 100 requests while the database is blocked for 5 s. The start and PgBouncer: 8 runs, the reference: 5, the others: 3. Each cell is the range over the runs.
+Measured with `make check`: 200 parallel requests for 15 s, then 100 requests while the database is blocked for 5 s. Each cell is the range over all runs. We measured in several sessions on machines of the same kind (4 CPU), and the same variant was up to two times slower in one session than in another. So compare p95 and throughput only within one session:
+
+- The start, `max_connections=300`, the reference and PgBouncer were measured in several sessions, so their ranges are wide.
+- Pool 1 and pool 4 without a timeout: 3 runs each, only in the fastest session. The reference had a p95 of 512-698 ms and 1710-1970 requests per second there.
 
 | Variant | Errors | p95, ms | Requests per second | Peak connections | 100 requests, database blocked |
 |---|---|---|---|---|---|
-| start: 4 pools of 50 | 24-32% | 276-427 | 1586-1830 | 29 | 71 get a 500, 29 hang |
-| `max_connections=300` | 0 | 174-241 | 1828-1980 | 196-198 | all 100 hang |
+| start: 4 pools of 50 | 21-33% | 276-669 | 1015-1830 | 29 | 71 get a 500, 29 hang |
+| `max_connections=300` | 0 | 174-823 | 1096-1980 | 132-198 | all 100 hang |
 | pool 1, no timeout | 0 | 711-761 | 1588-1733 | 4 | all 100 hang |
 | pool 4, no timeout | 0 | 670-698 | 1748-1818 | 16 | all 100 hang |
-| reference: pool 4, timeout 2 s, 503 | 0 | 512-698 | 1710-1970 | 16 | 84 get a 503 after 2.0 s, 16 hang |
-| PgBouncer, 16 server connections | 0 | 184-569 | 1794-2224 | 16 | 84 get a 503 after 2.1-2.3 s, 16 hang |
+| reference: pool 4, timeout 2 s, 503 | 0 | 512-1226 | 954-1970 | 16 | 84 get a 503 after 2.0-2.1 s, 16 hang |
+| PgBouncer, 16 server connections | 0 | 184-569 | 1187-2224 | 16 | 84 get a 503 after 2.1-2.4 s, 16 hang |
 
 - At the start the p95 looks good because a refused request is a fast one. Never read latency without the error rate.
-- 12 times more connections gave about 6% more throughput than the reference on average: here the CPU sets the limit, not the number of connections. The p95 did get better. With a small pool the requests queue in the API, and a request with several queries queues several times. The price is about 200 connections on a server that must also serve everybody else.
-- A pool of 1 is almost as fast in this load, because the queries are short. But then a single slow order stops its whole replica: 0 of 100 other requests succeeded.
+- About 200 connections instead of 16 gave little more throughput. Compared within one session, the average was 6% above the reference in one and 14% in another: here the CPU sets the limit, not the number of connections. The p95 did get better. With a small pool the requests queue in the API, and a request with several queries queues several times. The price is about 200 connections on a server that must also serve everybody else.
+- A pool of 1 is almost as fast in this load, because the queries are short: compare it with pool 4, from the same session. But then a single slow order stops its whole replica: 0 of 100 other requests succeeded.
 
 </details>
 
