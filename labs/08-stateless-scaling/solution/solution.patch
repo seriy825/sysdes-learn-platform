@@ -1,0 +1,558 @@
+diff --git a/labs/08-stateless-scaling/api/Dockerfile b/labs/08-stateless-scaling/api/Dockerfile
+index e34466d..08765ef 100644
+--- a/labs/08-stateless-scaling/api/Dockerfile
++++ b/labs/08-stateless-scaling/api/Dockerfile
+@@ -15,7 +15,6 @@ WORKDIR /app
+ COPY --from=build /app/package.json ./
+ COPY --from=build /app/node_modules ./node_modules
+ COPY --from=build /app/dist ./dist
+-RUN install -d -o node -g node data/avatars
+ USER node
+ EXPOSE 3000
+ CMD ["node", "dist/main.js"]
+diff --git a/labs/08-stateless-scaling/api/package-lock.json b/labs/08-stateless-scaling/api/package-lock.json
+index 554a8d6..ef4d763 100644
+--- a/labs/08-stateless-scaling/api/package-lock.json
++++ b/labs/08-stateless-scaling/api/package-lock.json
+@@ -14,6 +14,7 @@
+         "@nestjs/typeorm": "12.0.4",
+         "class-transformer": "0.5.1",
+         "class-validator": "0.15.1",
++        "ioredis": "6.2.0",
+         "pg": "8.23.1",
+         "pino": "10.4.0",
+         "prom-client": "15.1.3",
+@@ -267,6 +268,12 @@
+         "url": "https://github.com/sponsors/nzakas"
+       }
+     },
++    "node_modules/@ioredis/commands": {
++      "version": "2.4.0",
++      "resolved": "https://registry.npmjs.org/@ioredis/commands/-/commands-2.4.0.tgz",
++      "integrity": "sha512-fyu7ZM5RvtsYZ3pz4DFlPqSGB3aoVD9ir0vL6/TLtRo8EMuC7f0Z+qGBskDkUL/gJs5fzelxityZAfNNUCrVrQ==",
++      "license": "MIT"
++    },
+     "node_modules/@isaacs/nonrecursive-glob-match": {
+       "version": "1.1.13",
+       "resolved": "https://registry.npmjs.org/@isaacs/nonrecursive-glob-match/-/nonrecursive-glob-match-1.1.13.tgz",
+@@ -1797,6 +1804,15 @@
+         "node": ">=0.4.0"
+       }
+     },
++    "node_modules/denque": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/denque/-/denque-2.1.0.tgz",
++      "integrity": "sha512-HVQE3AAb/pxF8fQAoiqpvg9i3evqug3hoiwakOyZAwJm+6vZehbkYXZ0l4JxS+I3QxM97v5aaRNhj8v5oBhekw==",
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=0.10"
++      }
++    },
+     "node_modules/depd": {
+       "version": "2.0.0",
+       "resolved": "https://registry.npmjs.org/depd/-/depd-2.0.0.tgz",
+@@ -2618,6 +2634,26 @@
+       "integrity": "sha512-k/vGaX4/Yla3WzyMCvTQOXYeIHvqOKtnqBduzTHpzpQZzAskKMhZ2K+EnBiSM9zGSoIFeMpXKxa4dYeZIQqewQ==",
+       "license": "ISC"
+     },
++    "node_modules/ioredis": {
++      "version": "6.2.0",
++      "resolved": "https://registry.npmjs.org/ioredis/-/ioredis-6.2.0.tgz",
++      "integrity": "sha512-83CkI1bvtxX/Cw02kXUpLe4vrc5UX1N4q3iQawwXTiM2/+G0zSzkvUrTxn8fW4dCuWe5yDOd/HoYfmGLtk4Nfg==",
++      "license": "MIT",
++      "dependencies": {
++        "@ioredis/commands": "2.4.0",
++        "debug": "4.4.3",
++        "denque": "2.1.0",
++        "redis-errors": "1.2.0",
++        "standard-as-callback": "2.1.0"
++      },
++      "engines": {
++        "node": ">=20.0.0"
++      },
++      "funding": {
++        "type": "opencollective",
++        "url": "https://opencollective.com/ioredis"
++      }
++    },
+     "node_modules/ipaddr.js": {
+       "version": "1.9.1",
+       "resolved": "https://registry.npmjs.org/ipaddr.js/-/ipaddr.js-1.9.1.tgz",
+@@ -3787,6 +3823,15 @@
+       "integrity": "sha512-P4nbQYQfePJxRSmY+v/KINxVucm4NF3p3s7pJveMTtom52FR4YGltUQLB8idDXwDDWW+eYrWDFbuzUnjoWHF7g==",
+       "license": "MIT"
+     },
++    "node_modules/redis-errors": {
++      "version": "1.2.0",
++      "resolved": "https://registry.npmjs.org/redis-errors/-/redis-errors-1.2.0.tgz",
++      "integrity": "sha512-1qny3OExCf0UvUV/5wpYKf2YwPcOqXzkwKKSmKHiE6ZMQs5heeE/c8eXK+PNllPvmjgAbfnsbpkGZWy8cBpn9w==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=4"
++      }
++    },
+     "node_modules/reflect-metadata": {
+       "version": "0.2.2",
+       "resolved": "https://registry.npmjs.org/reflect-metadata/-/reflect-metadata-0.2.2.tgz",
+@@ -4077,6 +4122,12 @@
+         "node": ">=14"
+       }
+     },
++    "node_modules/standard-as-callback": {
++      "version": "2.1.0",
++      "resolved": "https://registry.npmjs.org/standard-as-callback/-/standard-as-callback-2.1.0.tgz",
++      "integrity": "sha512-qoRRSyROncaz1z0mvYqIE4lCd9p2R90i6GxW3uZv5ucSu8tU7B5HXUP1gG8pVZsYNVaXjk8ClXHPttLyxAL48A==",
++      "license": "MIT"
++    },
+     "node_modules/statuses": {
+       "version": "2.0.2",
+       "resolved": "https://registry.npmjs.org/statuses/-/statuses-2.0.2.tgz",
+diff --git a/labs/08-stateless-scaling/api/package.json b/labs/08-stateless-scaling/api/package.json
+index 5595935..8a4c34c 100644
+--- a/labs/08-stateless-scaling/api/package.json
++++ b/labs/08-stateless-scaling/api/package.json
+@@ -20,6 +20,7 @@
+     "@nestjs/typeorm": "12.0.4",
+     "class-transformer": "0.5.1",
+     "class-validator": "0.15.1",
++    "ioredis": "6.2.0",
+     "pg": "8.23.1",
+     "pino": "10.4.0",
+     "prom-client": "15.1.3",
+diff --git a/labs/08-stateless-scaling/api/src/auth/auth.controller.ts b/labs/08-stateless-scaling/api/src/auth/auth.controller.ts
+index 6b4445a..8a746c8 100644
+--- a/labs/08-stateless-scaling/api/src/auth/auth.controller.ts
++++ b/labs/08-stateless-scaling/api/src/auth/auth.controller.ts
+@@ -31,8 +31,8 @@ export class AuthController {
+     if (!user) throw new NotFoundException(`User ${userId} not found`);
+ 
+     const previous = readSessionToken(request);
+-    if (previous) this.sessions.delete(previous);
+-    response.cookie(SESSION_COOKIE, this.sessions.create(user.id), {
++    if (previous) await this.sessions.delete(previous);
++    response.cookie(SESSION_COOKIE, await this.sessions.create(user.id), {
+       ...sessionCookieOptions,
+       maxAge: this.config.SESSION_TTL_SECONDS * 1000,
+     });
+@@ -41,9 +41,12 @@ export class AuthController {
+ 
+   @Post('logout')
+   @HttpCode(204)
+-  logout(@Req() request: Request, @Res({ passthrough: true }) response: Response): void {
++  async logout(
++    @Req() request: Request,
++    @Res({ passthrough: true }) response: Response,
++  ): Promise<void> {
+     const token = readSessionToken(request);
+-    if (token) this.sessions.delete(token);
++    if (token) await this.sessions.delete(token);
+     response.clearCookie(SESSION_COOKIE, sessionCookieOptions);
+   }
+ }
+diff --git a/labs/08-stateless-scaling/api/src/auth/current-user.ts b/labs/08-stateless-scaling/api/src/auth/current-user.ts
+index 71e6829..f649cb6 100644
+--- a/labs/08-stateless-scaling/api/src/auth/current-user.ts
++++ b/labs/08-stateless-scaling/api/src/auth/current-user.ts
+@@ -24,7 +24,7 @@ export class CurrentUserGuard implements CanActivate {
+   async canActivate(context: ExecutionContext): Promise<boolean> {
+     const request = context.switchToHttp().getRequest<RequestWithUser>();
+     const token = readSessionToken(request);
+-    const id = token && this.sessions.findUserId(token);
++    const id = token && (await this.sessions.findUserId(token));
+     const user = id ? await this.users.findOneBy({ id }) : null;
+     if (!user) throw new UnauthorizedException('Sign in first');
+     request.user = user;
+diff --git a/labs/08-stateless-scaling/api/src/auth/sessions.service.ts b/labs/08-stateless-scaling/api/src/auth/sessions.service.ts
+index a656a1e..0f145cb 100644
+--- a/labs/08-stateless-scaling/api/src/auth/sessions.service.ts
++++ b/labs/08-stateless-scaling/api/src/auth/sessions.service.ts
+@@ -1,40 +1,67 @@
+ import { randomBytes } from 'node:crypto';
+-import { Injectable } from '@nestjs/common';
++import {
++  Injectable,
++  Logger,
++  type OnApplicationShutdown,
++  type OnModuleInit,
++  ServiceUnavailableException,
++} from '@nestjs/common';
++import { Redis } from 'ioredis';
+ import { Config } from '../config/config.js';
+ 
+-interface Session {
+-  userId: number;
+-  expiresAt: number;
+-}
+-
+ @Injectable()
+-export class SessionsService {
+-  private readonly sessions = new Map<string, Session>();
++export class SessionsService implements OnModuleInit, OnApplicationShutdown {
++  private readonly logger = new Logger(SessionsService.name);
++  private readonly redis: Redis;
++
++  constructor(private readonly config: Config) {
++    this.redis = new Redis({
++      host: config.REDIS_HOST,
++      port: config.REDIS_PORT,
++      lazyConnect: true,
++      // Without Redis a request fails at once instead of waiting in a queue until it is back.
++      enableOfflineQueue: false,
++      // The same for a connection that is open but silent.
++      commandTimeout: 500,
++      // A Redis host that vanishes closes nothing. Without this the dead connection stays in use.
++      socketTimeout: 2000,
++    });
++    // ioredis reconnects by itself, the listener only gives the errors a place to go.
++    this.redis.on('error', (error: Error) => this.logger.error(`Redis: ${error.message}`));
++  }
+ 
+-  constructor(private readonly config: Config) {}
++  /** The catalog works without sessions, so the API starts even when Redis is down. */
++  async onModuleInit(): Promise<void> {
++    await this.redis.connect().catch(() => undefined);
++  }
++
++  onApplicationShutdown(): void {
++    this.redis.disconnect();
++  }
+ 
+-  create(userId: number): string {
+-    this.removeExpired();
++  async create(userId: number): Promise<string> {
+     const token = randomBytes(32).toString('base64url');
+-    const expiresAt = Date.now() + this.config.SESSION_TTL_SECONDS * 1000;
+-    this.sessions.set(token, { userId, expiresAt });
++    await this.run(this.redis.set(keyOf(token), userId, 'EX', this.config.SESSION_TTL_SECONDS));
+     return token;
+   }
+ 
+-  findUserId(token: string): number | null {
+-    const session = this.sessions.get(token);
+-    return session && session.expiresAt > Date.now() ? session.userId : null;
++  async findUserId(token: string): Promise<number | null> {
++    const userId = await this.run(this.redis.get(keyOf(token)));
++    return userId === null ? null : Number(userId);
+   }
+ 
+-  delete(token: string): void {
+-    this.sessions.delete(token);
++  async delete(token: string): Promise<void> {
++    await this.run(this.redis.del(keyOf(token)));
+   }
+ 
+-  /** A Map keeps insertion order and all sessions live equally long, so the oldest come first. */
+-  private removeExpired(): void {
+-    for (const [token, { expiresAt }] of this.sessions) {
+-      if (expiresAt > Date.now()) return;
+-      this.sessions.delete(token);
++  private async run<T>(command: Promise<T>): Promise<T> {
++    try {
++      return await command;
++    } catch (error) {
++      this.logger.error(`Redis command failed: ${String(error)}`);
++      throw new ServiceUnavailableException('Sessions are not available, try again later');
+     }
+   }
+ }
++
++const keyOf = (token: string) => `session:${token}`;
+diff --git a/labs/08-stateless-scaling/api/src/avatars/avatar.entity.ts b/labs/08-stateless-scaling/api/src/avatars/avatar.entity.ts
+new file mode 100644
+index 0000000..42d57ef
+--- /dev/null
++++ b/labs/08-stateless-scaling/api/src/avatars/avatar.entity.ts
+@@ -0,0 +1,11 @@
++import { Column, Entity, PrimaryColumn } from 'typeorm';
++
++/** Not a column of users: every request reads the user, and only a few need the photo. */
++@Entity('avatars')
++export class Avatar {
++  @PrimaryColumn('bigint', { name: 'user_id' })
++  userId: number;
++
++  @Column('bytea')
++  image: Buffer;
++}
+diff --git a/labs/08-stateless-scaling/api/src/avatars/avatars.module.ts b/labs/08-stateless-scaling/api/src/avatars/avatars.module.ts
+index 1d159db..7b33a6f 100644
+--- a/labs/08-stateless-scaling/api/src/avatars/avatars.module.ts
++++ b/labs/08-stateless-scaling/api/src/avatars/avatars.module.ts
+@@ -1,10 +1,12 @@
+ import { Module } from '@nestjs/common';
++import { TypeOrmModule } from '@nestjs/typeorm';
+ import { AuthModule } from '../auth/auth.module.js';
++import { Avatar } from './avatar.entity.js';
+ import { AvatarsController } from './avatars.controller.js';
+ import { AvatarsService } from './avatars.service.js';
+ 
+ @Module({
+-  imports: [AuthModule],
++  imports: [AuthModule, TypeOrmModule.forFeature([Avatar])],
+   controllers: [AvatarsController],
+   providers: [AvatarsService],
+ })
+diff --git a/labs/08-stateless-scaling/api/src/avatars/avatars.service.ts b/labs/08-stateless-scaling/api/src/avatars/avatars.service.ts
+index 43e7528..be8d8fd 100644
+--- a/labs/08-stateless-scaling/api/src/avatars/avatars.service.ts
++++ b/labs/08-stateless-scaling/api/src/avatars/avatars.service.ts
+@@ -1,45 +1,24 @@
+-import { randomUUID } from 'node:crypto';
+-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+-import { join } from 'node:path';
+-import { Injectable, type OnModuleInit } from '@nestjs/common';
+-import { Config } from '../config/config.js';
++import { Injectable } from '@nestjs/common';
++import { InjectRepository } from '@nestjs/typeorm';
++import { Repository } from 'typeorm';
++import { Avatar } from './avatar.entity.js';
+ 
+ @Injectable()
+-export class AvatarsService implements OnModuleInit {
+-  constructor(private readonly config: Config) {}
+-
+-  async onModuleInit(): Promise<void> {
+-    await mkdir(this.config.AVATAR_DIR, { recursive: true });
+-  }
++export class AvatarsService {
++  constructor(@InjectRepository(Avatar) private readonly avatars: Repository<Avatar>) {}
+ 
+   async find(userId: number): Promise<Buffer | null> {
+-    return readFile(this.pathOf(userId)).catch(nullIfMissing);
++    const avatar = await this.avatars.findOneBy({ userId });
++    return avatar && avatar.image;
+   }
+ 
+-  /** Writes next to the final file and renames, so a reader never gets half of a photo. */
+   async save(userId: number, image: Buffer): Promise<void> {
+-    const temporary = `${this.pathOf(userId)}.${randomUUID()}`;
+-    try {
+-      await writeFile(temporary, image);
+-      await rename(temporary, this.pathOf(userId));
+-    } catch (error) {
+-      await rm(temporary, { force: true });
+-      throw error;
+-    }
++    await this.avatars.upsert({ userId, image }, ['userId']);
+   }
+ 
+   /** Returns false when there was no photo. */
+   async delete(userId: number): Promise<boolean> {
+-    const removed = await rm(this.pathOf(userId)).catch(nullIfMissing);
+-    return removed !== null;
+-  }
+-
+-  private pathOf(userId: number): string {
+-    return join(this.config.AVATAR_DIR, `${userId}.jpg`);
++    const { affected } = await this.avatars.delete({ userId });
++    return affected === 1;
+   }
+ }
+-
+-function nullIfMissing(error: NodeJS.ErrnoException): null {
+-  if (error.code === 'ENOENT') return null;
+-  throw error;
+-}
+diff --git a/labs/08-stateless-scaling/api/src/config/config.ts b/labs/08-stateless-scaling/api/src/config/config.ts
+index 05975ce..11bd220 100644
+--- a/labs/08-stateless-scaling/api/src/config/config.ts
++++ b/labs/08-stateless-scaling/api/src/config/config.ts
+@@ -57,7 +57,13 @@ export class Config {
+ 
+   @IsString()
+   @IsNotEmpty()
+-  AVATAR_DIR: string = 'data/avatars';
++  REDIS_HOST: string = 'redis';
++
++  @ToNumber()
++  @IsInt()
++  @Min(1)
++  @Max(65535)
++  REDIS_PORT: number = 6379;
+ }
+ 
+ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+diff --git a/labs/08-stateless-scaling/api/src/database/data-source-options.ts b/labs/08-stateless-scaling/api/src/database/data-source-options.ts
+index de0db07..d549e9c 100644
+--- a/labs/08-stateless-scaling/api/src/database/data-source-options.ts
++++ b/labs/08-stateless-scaling/api/src/database/data-source-options.ts
+@@ -1,5 +1,6 @@
+ import type { DataSourceOptions } from 'typeorm';
+ import type { Config } from '../config/config.js';
++import { Avatar } from '../avatars/avatar.entity.js';
+ import { OrderItem } from '../orders/order-item.entity.js';
+ import { Order } from '../orders/order.entity.js';
+ import { Product } from '../products/product.entity.js';
+@@ -14,7 +15,7 @@ export function dataSourceOptions(config: Config): DataSourceOptions {
+     username: config.DB_USER,
+     password: config.DB_PASSWORD,
+     poolSize: config.DB_POOL_SIZE,
+-    entities: [User, Product, Order, OrderItem],
++    entities: [User, Avatar, Product, Order, OrderItem],
+     synchronize: false,
+     // Identifiers stay far below 2^53, so plain numbers are safe.
+     parseInt8: true,
+diff --git a/labs/08-stateless-scaling/api/src/migrations/1769904000000-CreateAvatars.ts b/labs/08-stateless-scaling/api/src/migrations/1769904000000-CreateAvatars.ts
+new file mode 100644
+index 0000000..de8f097
+--- /dev/null
++++ b/labs/08-stateless-scaling/api/src/migrations/1769904000000-CreateAvatars.ts
+@@ -0,0 +1,16 @@
++import { MigrationInterface, QueryRunner } from 'typeorm';
++
++export class CreateAvatars1769904000000 implements MigrationInterface {
++  async up(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(`
++      CREATE TABLE avatars (
++        user_id bigint PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
++        image bytea NOT NULL CHECK (octet_length(image) <= 102400)
++      )
++    `);
++  }
++
++  async down(queryRunner: QueryRunner): Promise<void> {
++    await queryRunner.query(`DROP TABLE avatars`);
++  }
++}
+diff --git a/labs/08-stateless-scaling/api/test/sessions.service.test.ts b/labs/08-stateless-scaling/api/test/sessions.service.test.ts
+deleted file mode 100644
+index f30bdd2..0000000
+--- a/labs/08-stateless-scaling/api/test/sessions.service.test.ts
++++ /dev/null
+@@ -1,14 +0,0 @@
+-import 'reflect-metadata';
+-import { setTimeout as sleep } from 'node:timers/promises';
+-import { expect, it } from 'vitest';
+-import { SessionsService } from '../src/auth/sessions.service.js';
+-import { loadConfig } from '../src/config/config.js';
+-
+-// Looks inside the class, so it changes together with the class.
+-it('removes expired sessions', async () => {
+-  const sessions = new SessionsService({ ...loadConfig(), SESSION_TTL_SECONDS: 1 });
+-  for (let userId = 1; userId <= 100; userId += 1) sessions.create(userId);
+-  await sleep(1100);
+-  sessions.create(1);
+-  expect(sessions['sessions'].size).toBe(1);
+-});
+diff --git a/labs/08-stateless-scaling/api/test/two-instances.test.ts b/labs/08-stateless-scaling/api/test/two-instances.test.ts
+new file mode 100644
+index 0000000..42b5fe0
+--- /dev/null
++++ b/labs/08-stateless-scaling/api/test/two-instances.test.ts
+@@ -0,0 +1,74 @@
++import 'reflect-metadata';
++import type { NestExpressApplication } from '@nestjs/platform-express';
++import request from 'supertest';
++import { DataSource } from 'typeorm';
++import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
++import { cookieOf, createApp } from './create-app.js';
++
++let first: NestExpressApplication;
++let second: NestExpressApplication;
++
++beforeAll(async () => {
++  [first, second] = await Promise.all([createApp(), createApp()]);
++});
++
++afterAll(() => Promise.all([first.close(), second.close()]));
++
++beforeEach(async () => {
++  const dataSource = first.get(DataSource);
++  await dataSource.query('TRUNCATE users RESTART IDENTITY CASCADE');
++  await dataSource.query(`INSERT INTO users (email, name) VALUES ('alice@example.com', 'Alice')`);
++});
++
++const http = (app: NestExpressApplication) => request(app.getHttpServer());
++
++async function signIn(app: NestExpressApplication): Promise<string> {
++  return cookieOf(await http(app).post('/api/auth/login').send({ userId: 1 }).expect(200));
++}
++
++it('shares a session, and its end', async () => {
++  const cookie = await signIn(first);
++  const response = await http(second).get('/api/users/me').set('Cookie', cookie).expect(200);
++  expect(response.body).toMatchObject({ id: 1, name: 'Alice' });
++
++  await http(second).post('/api/auth/logout').set('Cookie', cookie).expect(204);
++  await http(first).get('/api/users/me').set('Cookie', cookie).expect(401);
++});
++
++it('shares a photo, its replacement and its removal', async () => {
++  const cookie = await signIn(first);
++  const jpeg = (text: string) =>
++    Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.from(text)]);
++  const avatar = '/api/users/me/avatar';
++  for (const [app, other, image] of [
++    [first, second, jpeg('one')],
++    [second, first, jpeg('two')],
++  ] as const) {
++    await http(app)
++      .put(avatar)
++      .set({ Cookie: cookie, 'Content-Type': 'image/jpeg' })
++      .send(image)
++      .expect(204);
++    const response = await http(other).get(avatar).set('Cookie', cookie).expect(200);
++    expect(image.equals(response.body as Buffer)).toBe(true);
++  }
++  await http(first).delete(avatar).set('Cookie', cookie).expect(204);
++  await http(second).get(avatar).set('Cookie', cookie).expect(404);
++});
++
++it('starts without Redis, answers 503 where a session is needed and keeps the cookie', async () => {
++  const cookie = await signIn(first);
++  const app = await createApp({ REDIS_HOST: 'redis.invalid' });
++  try {
++    await http(app).get('/api/health').expect(200);
++    await http(app).get('/api/products').expect(200);
++    await http(app).get('/api/users/me').expect(401);
++    await http(app).get('/api/users/me').set('Cookie', cookie).expect(503);
++    await http(app).post('/api/auth/login').send({ userId: 1 }).expect(503);
++    const logout = await http(app).post('/api/auth/logout').set('Cookie', cookie).expect(503);
++    expect(logout.headers['set-cookie']).toBeUndefined();
++  } finally {
++    await app.close();
++  }
++  await http(first).get('/api/users/me').set('Cookie', cookie).expect(200);
++});
+diff --git a/labs/08-stateless-scaling/compose.test.yml b/labs/08-stateless-scaling/compose.test.yml
+index 90829b8..0ddea50 100644
+--- a/labs/08-stateless-scaling/compose.test.yml
++++ b/labs/08-stateless-scaling/compose.test.yml
+@@ -6,6 +6,13 @@ services:
+   api-test:
+     extends: { file: ../../base/compose.test.yml, service: api-test }
+     build: { context: ./api }
++    depends_on:
++      redis: { condition: service_healthy }
++
++  redis:
++    extends: { file: ../../base/blocks/redis/compose.yml, service: redis }
++    environment:
++      MAXMEMORY_POLICY: noeviction
+ 
+   api-lint:
+     extends: { file: ../../base/compose.test.yml, service: api-lint }
+diff --git a/labs/08-stateless-scaling/compose.yml b/labs/08-stateless-scaling/compose.yml
+index a9b3e43..dcf7965 100644
+--- a/labs/08-stateless-scaling/compose.yml
++++ b/labs/08-stateless-scaling/compose.yml
+@@ -14,10 +14,19 @@ services:
+   api:
+     extends: { file: ../../base/compose.yml, service: api }
+     build: ./api
++    depends_on:
++      redis: { condition: service_healthy }
+     cpus: 0.5
+     deploy:
+       replicas: ${API_REPLICAS:-3}
+ 
++  redis:
++    extends: { file: ../../base/blocks/redis/compose.yml, service: redis }
++    environment:
++      # A full Redis then refuses new sign-ins with an error. Any eviction policy would end
++      # existing sessions without a trace.
++      MAXMEMORY_POLICY: noeviction
++
+   lb:
+     extends: { file: ../../base/blocks/lb/compose.yml, service: lb }
+ 
