@@ -57,10 +57,10 @@ const SCENARIOS: Scenario[] = [
     // time when the transactions get in each other's way.
     parallel: 20,
     rounds: [
-      // The moment when a product runs out is short, so one round could miss a mistake in it.
-      ...repeat(12, (round) => ({
+      // The moment when a product runs out is short, so a few rounds could miss a mistake in it.
+      ...repeat(24, (round) => ({
         label: 'too little stock',
-        stock: [36, 36],
+        stock: [24, 24],
         orders: mixedOrders(round),
       })),
       // Here nobody can take the place of a buyer who was refused by mistake.
@@ -429,8 +429,11 @@ function findWrongAnswers(sale: Sale): Problem[] {
     });
   }
 
-  // The stock only goes down during a sale, so what is left at the end was there all the time.
-  const left = new Map(sale.products.map(({ id, after }) => [id, after]));
+  // The stock only goes down during a sale, so what is left at the end was there all the time. If
+  // the stock and the orders disagree, the smaller number counts.
+  const left = new Map(
+    sale.products.map(({ id, before, after, ordered }) => [id, Math.min(after, before - ordered)]),
+  );
   const wronglyRefused = withOutcome(sale, 'refused').filter(({ items }) =>
     items.every(({ productId, quantity }) => quantity <= (left.get(productId) ?? 0)),
   );
