@@ -21,6 +21,8 @@ export const options = {
   },
   // The proxy decides for every connection whether its answer gets lost.
   noConnectionReuse: true,
+  // Forget a copy of the API that is gone, instead of asking its address for minutes.
+  dns: { ttl: '1s' },
   // A lost answer is an exception instead of a line in the log.
   throw: true,
   summaryTrendStats: ['p(95)'],
@@ -74,18 +76,23 @@ function buy(userId, key) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
     const response = post(body, headers);
     if (response && !isOutcomeUnknown(response)) return;
-    sleep(0.1 + Math.random() * 0.2);
+    pause();
   }
 }
 
 function post(body, headers) {
   attempts.add(1);
+  const response = send(() => http.post(`${LOSSY_URL}/api/orders`, body, { headers }));
+  if (response) postDuration.add(response.timings.duration);
+  else lostAnswers.add(1);
+  return response;
+}
+
+/** Returns null when no answer comes. */
+function send(request) {
   try {
-    const response = http.post(`${LOSSY_URL}/api/orders`, body, { headers });
-    postDuration.add(response.timings.duration);
-    return response;
+    return request();
   } catch {
-    lostAnswers.add(1);
     return null;
   }
 }
@@ -97,10 +104,19 @@ function isOutcomeUnknown(response) {
 
 /** Newest first, straight from the API and not through the lossy network. */
 function listOrders(userId, limit) {
-  const response = http.get(`${BASE_URL}/api/users/orders?limit=${limit}`, {
-    headers: { 'X-User-Id': String(userId) },
-  });
-  return response.json('items');
+  const url = `${BASE_URL}/api/users/orders?limit=${limit}`;
+  const headers = { 'X-User-Id': String(userId) };
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    const response = send(() => http.get(url, { headers }));
+    if (response?.status === 200) return response.json('items');
+    pause();
+  }
+  throw new Error(`The orders of user ${userId} could not be read.`);
+}
+
+/** Random, so that many clients do not come back all at once. */
+function pause() {
+  sleep(0.1 + Math.random() * 0.2);
 }
 
 export function handleSummary({ metrics }) {
