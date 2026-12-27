@@ -8,9 +8,11 @@ const USERS = Number(__ENV.USERS);
 // Users 1, 2 and 3 are the demo users of the web app. The load buys nothing for them.
 const DEMO_USERS = 3;
 const PURCHASES = 1000;
-const MAX_ATTEMPTS = 10;
 // A copy of the API that dies with an open connection never answers. The default is 60 seconds.
 const TIMEOUT = '10s';
+// When a copy dies, Toxiproxy can hang for about 130 seconds while it connects to the dead address.
+// No purchase gets through until then. 20 attempts of 10 seconds last clearly longer than that.
+const MAX_ATTEMPTS = 20;
 
 export const options = {
   scenarios: {
@@ -84,7 +86,8 @@ function buy(userId, key) {
 
 function post(body, headers) {
   attempts.add(1);
-  const response = send(() => http.post(`${LOSSY_URL}/api/orders`, body, { headers, timeout: TIMEOUT }));
+  const params = { headers, timeout: TIMEOUT };
+  const response = send(() => http.post(`${LOSSY_URL}/api/orders`, body, params));
   if (response) postDuration.add(response.timings.duration);
   else lostAnswers.add(1);
   return response;
