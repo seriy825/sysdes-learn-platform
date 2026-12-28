@@ -50,7 +50,7 @@ Every lesson lives in its own folder with its own copy of the API, its own datab
 | 06 | [Race conditions: overselling stock](labs/06-overselling/README.md) | ready |
 | 07 | [Idempotency](labs/07-idempotency/README.md) | ready |
 | 08 | [Stateless scaling and load balancing](labs/08-stateless-scaling/README.md) | ready |
-| 09 | [Caching: cache-aside and invalidation](docs/topics.md#09-caching-cache-aside-and-invalidation) | planned |
+| 09 | [Caching: cache-aside and invalidation](labs/09-cache-aside/README.md) | ready |
 | 10 | [Cache stampede (thundering herd) and hot keys](docs/topics.md#10-cache-stampede-thundering-herd-and-hot-keys) | planned |
 | 11 | [Files: object storage, HTTP caching, CDN](docs/topics.md#11-files-object-storage-http-caching-cdn) | planned |
 | 12 | [Next.js: rendering and caching](docs/topics.md#12-nextjs-rendering-and-caching) | planned |
