@@ -49,14 +49,14 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 3. a repeat after a lost answer returns the first order: 50 purchases, each sent twice, give 50 orders, the same status and body, and the stock is taken once. One of the keys has 255 characters;
 4. the same when the repeat reaches the other copy of the API;
 5. parallel repeats create one order: 5 keys, each sent 20 times at once. Every answer is the order or 409 "still in progress", and a later repeat returns the order;
-6. the same key with other content gets 422 and creates nothing: another product, another quantity in any line, quantities exchanged between two lines, a line added or removed, also when two different requests arrive at once;
+6. the same key with other content gets 422 and creates nothing: another product, another quantity in any line, quantities exchanged between two lines, a line added or removed. When two different requests arrive at once, only one of them creates its order. The other one gets 422 or 409 "still in progress", never the order of the first;
 7. a key belongs to one user and one purchase: the same key of another user, and a new key with the same content, are new orders;
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
 9. a slow first attempt and its repeats create one order. The check makes the attempt wait 14 seconds, and meanwhile the client repeats against the other copy;
 10. a repeat long after the purchase returns the first order. The check repeats a purchase from its beginning, at least 12.5 seconds after the first answer;
 11. the database cancels a statement of the first attempt before the order is saved, as after a timeout, and the API lives on: the client gets a 5xx, and a repeat creates the order at the latest 10 seconds later;
 12. the API process dies before the order is saved: a repeat to another copy creates the order at the latest 10 seconds later;
-13. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order.
+13. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order, complete.
 
 For the last two the check starts an API process of its own and kills it. The check cannot wait for 24 hours, so it does not test how long you keep the keys.
 

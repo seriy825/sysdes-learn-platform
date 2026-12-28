@@ -136,7 +136,7 @@ async function runSteps(
     },
     {
       title: 'The same key with other content is refused with 422',
-      hint: 'A known key does not prove that it is the same purchase. What else has to match, in every line of the order, also when both requests arrive together?',
+      hint: 'A known key does not prove that it is the same purchase. What else has to match, in every line of the order? And when two different requests arrive together, what does the one that had to wait get?',
       run: otherContent,
     },
     {
@@ -196,10 +196,11 @@ async function runSteps(
 async function withoutKey(shop: TestShop): Promise<Outcome> {
   const purchase = { ...(await shop.newPurchase()), key: null };
   const answers = [await shop.buy(0, purchase), await shop.buy(0, purchase)];
+  const wrong = await shop.findWithoutOrder(answers.map((answer) => ({ answer, purchase })));
   const orders = await shop.countOrders(purchase);
   return {
-    passed: answers.every(({ status }) => status === 201) && orders === 2,
-    detail: `Two equal requests without a key: answers ${answers.map(describe).join(' and ')}, orders: ${orders}, expected 2.`,
+    passed: wrong.length === 0 && orders === 2,
+    detail: `Two equal requests without a key: orders: ${orders}, expected 2, ${describeWrong(wrong)}.`,
   };
 }
 
@@ -286,7 +287,7 @@ async function otherContent(shop: TestShop): Promise<Outcome> {
   }
   const repeated = isSame(await shop.buy(1, original), first);
 
-  // Two contents at once: one of them wins the key, the other one is refused.
+  // Two contents at once: one of them wins the key, the other one never gets the order of the first.
   const contested = Array.from({ length: 10 }, () => {
     const key = newKey();
     return [
@@ -294,36 +295,48 @@ async function otherContent(shop: TestShop): Promise<Outcome> {
       { copy: 1, purchase: { ...purchase, key, items: [b] } },
     ];
   });
-  await shop.buyAtOnce(contested.flat());
+  const rivals = contested.flat();
+  const answers = await shop.buyAtOnce(rivals);
+  const claims = answers
+    .map((answer, index) => ({ answer, purchase: rivals[index]!.purchase }))
+    .filter(({ answer }) => answer.status !== 422 && !isInProgress(answer));
   let undecided = 0;
   for (const pair of contested) {
     const statuses: number[] = [];
     for (const { copy, purchase: rival } of pair) {
-      statuses.push((await shop.buyUntilKnown(copy, rival)).status);
+      const answer = await shop.buyUntilKnown(copy, rival);
+      statuses.push(answer.status);
+      if (answer.status === 201) claims.push({ answer, purchase: rival });
     }
     if (!isDeepStrictEqual(new Set(statuses), new Set([201, 422]))) undecided += 1;
   }
 
+  const wrong = await shop.findWithoutOrder(claims);
   const orders = await shop.countOrders(purchase);
   const expected = 1 + contested.length;
   return {
-    passed: accepted.length === 0 && repeated && undecided === 0 && orders === expected,
-    detail: `An order of two lines, repeated with other content: ${accepted.join(', ') || 'always 422'}. The original request after that: ${repeated ? 'the first order' : 'another answer'}. ${contested.length} keys, each sent with two contents at once: ${undecided} without one 201 and one 422. Orders ${orders}, expected ${expected}.`,
+    passed:
+      accepted.length === 0 &&
+      repeated &&
+      wrong.length === 0 &&
+      undecided === 0 &&
+      orders === expected,
+    detail: `An order of two lines, repeated with other content: ${accepted.join(', ') || 'always 422'}. The original request after that: ${repeated ? 'the first order' : 'another answer'}. ${contested.length} keys, each sent with two contents at once: ${describeWrong(wrong)}, in later repeats ${undecided} keys without one 201 and one 422. Orders ${orders}, expected ${expected}.`,
   };
 }
 
 async function scopeOfKey(shop: TestShop): Promise<Outcome> {
   const purchase = await shop.newPurchase();
   const ofOtherUser = { ...purchase, userId: await shop.addUser() };
-  const answers = [
-    await shop.buy(0, purchase),
-    await shop.buy(0, ofOtherUser),
-    await shop.buy(0, { ...purchase, key: newKey() }),
-  ];
+  const wrong = await shop.findWithoutOrder([
+    { answer: await shop.buy(0, purchase), purchase },
+    { answer: await shop.buy(0, ofOtherUser), purchase: ofOtherUser },
+    { answer: await shop.buy(0, { ...purchase, key: newKey() }), purchase },
+  ]);
   const orders = [await shop.countOrders(purchase), await shop.countOrders(ofOtherUser)];
   return {
-    passed: answers.every(({ status }) => status === 201) && isDeepStrictEqual(orders, [2, 1]),
-    detail: `The first user bought the same thing with two keys: orders ${orders[0]}, expected 2. The second user sent the first of these keys: orders ${orders[1]}, expected 1. Answers: ${answers.map(describe).join(', ')}.`,
+    passed: wrong.length === 0 && isDeepStrictEqual(orders, [2, 1]),
+    detail: `The first user bought the same thing with two keys: orders ${orders[0]}, expected 2. The second user sent the first of these keys: orders ${orders[1]}, expected 1. All three requests: ${describeWrong(wrong)}.`,
   };
 }
 
@@ -449,10 +462,11 @@ async function repeatOfBroken(
   const seconds = ((performance.now() - startedAt) / 1000).toFixed(1);
   const orders = await shop.countOrders(purchase);
   const sold = await shop.countSold(purchase);
+  const wrong = await shop.findWithoutOrder([{ answer: repeat, purchase }]);
   return {
     repeat,
-    passed: repeat.status === 201 && orders === 1 && sold === 1,
-    detail: `Orders left by the first attempt: ${left}. The repeat got ${describe(repeat)} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
+    passed: wrong.length === 0 && orders === 1 && sold === 1,
+    detail: `Orders left by the first attempt: ${left}. The repeat got ${wrong.length > 0 ? describeWrongAnswer(repeat) : 'the order'} after ${seconds} s, orders: ${orders}, expected 1, items taken from stock ${sold}.`,
   };
 }
 
@@ -630,8 +644,10 @@ class TestShop {
 
   async buyFirst(copy: number, purchase: Purchase): Promise<Answer> {
     const answer = await this.buy(copy, purchase);
-    if (answer.status !== 201) {
-      throw new Error(`The first request with a new key got ${describe(answer)}, expected 201.`);
+    if ((await this.findWithoutOrder([{ answer, purchase }])).length > 0) {
+      throw new Error(
+        `The first request with a new key got ${describeWrongAnswer(answer)}, expected 201 with the new order.`,
+      );
     }
     return answer;
   }
@@ -661,7 +677,22 @@ class TestShop {
   async findWrongAnswers(answers: Answer[], purchase: Purchase): Promise<Answer[]> {
     const later = await this.buyUntilKnown(0, purchase);
     const wrong = answers.filter((answer) => !isSame(answer, later) && !isInProgress(answer));
-    return later.status === 201 ? wrong : [later, ...wrong];
+    return [...(await this.findWithoutOrder([{ answer: later, purchase }])), ...wrong];
+  }
+
+  /** Every 201 must show a saved order of this user with the items that this request asked for. */
+  async findWithoutOrder(sent: { answer: Answer; purchase: Purchase }[]): Promise<Answer[]> {
+    const wrong: Answer[] = [];
+    for (const { answer, purchase } of sent) {
+      const { id, items } = (answer.body ?? {}) as { id?: number; items?: CreateOrderItemDto[] };
+      const isRight =
+        answer.status === 201 &&
+        id !== undefined &&
+        isDeepStrictEqual(quantitiesOf(items ?? []), quantitiesOf(purchase.items)) &&
+        (await this.dataSource.manager.existsBy(Order, { id, userId: purchase.userId }));
+      if (!isRight) wrong.push(answer);
+    }
+    return wrong;
   }
 
   /** Keeps the product rows locked, so that no purchase of them can finish during the action. */
@@ -726,6 +757,10 @@ function errorCode({ body }: Answer): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+/** By product, because the lines of an order may come back in any order. */
+const quantitiesOf = (items: CreateOrderItemDto[]): Map<number, number> =>
+  new Map(items.map(({ productId, quantity }) => [productId, quantity]));
+
 const isSame = (answer: Answer, first: Answer): boolean =>
   answer.status === 201 && isDeepStrictEqual(answer, first);
 
@@ -743,12 +778,12 @@ function describe(answer: Answer): string {
   return `${answer.status} ${errorCode(answer) ?? 'without a code'}`;
 }
 
+const describeWrongAnswer = (answer: Answer): string =>
+  answer.status === 201 ? '201 without the right order' : describe(answer);
+
 function describeWrong(answers: Answer[]): string {
   if (answers.length === 0) return 'no wrong answers';
-  const names = answers.map((answer) =>
-    answer.status === 201 ? '201 with another order' : describe(answer),
-  );
-  const kinds = [...new Set(names)].join(', ');
+  const kinds = [...new Set(answers.map(describeWrongAnswer))].join(', ');
   return `wrong answers ${answers.length} (${kinds})`;
 }
 

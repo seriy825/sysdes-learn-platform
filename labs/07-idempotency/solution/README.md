@@ -70,6 +70,7 @@ CREATE TABLE idempotency_keys (
 | the order is saved first, then the key or the answer in a second step | the process dies between the two steps, and the repeat creates a second order. A claim that expires only delays this |
 | every answer is saved under the key, also a 500 | one failed statement, for example after a timeout, and all repeats get the old error, although no order exists. Stripe's contract allows this, ours does not |
 | the content is not compared | a client that uses a key twice is told that its second order was placed |
+| the content is compared when the key is known, but not when a parallel request has just won the key | two different requests at the same moment: the second one waits and then gets 201 with the order of the first one |
 | only the products and the total number of items are compared | two quantities are exchanged, and the client gets the old order back |
 | only the first line of the order is compared | the client adds a product and gets the old order back |
 | the key is looked up or saved after the stock check | a repeat for the last item gets `OUT_OF_STOCK`, although the customer has bought it |
