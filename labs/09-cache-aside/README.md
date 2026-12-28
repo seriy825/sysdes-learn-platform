@@ -41,7 +41,7 @@ Before you write code, find every place that changes what a product page shows.
 2. While 1% of the requests change prices of popular products, one page view costs at most 0.3 SQL statements on average. Without a cache it costs 2.
 3. The first view after a price change shows the new price.
 4. The first view after an order shows the new stock.
-5. When a change overlaps with views of the same product, the page is right after all of them have finished. This is tested on a popular product and on products that nobody has opened before, so that their pages are not in the cache yet.
+5. When a change overlaps with views of the same product, the page is right after all of them have finished. This is tested on a popular product and on products that nobody has opened before, so that their pages are not in the cache yet. The new products get one view or two at the same time.
 6. Creating an order still works.
 7. The response is the same as before. Every field of all 1,000 popular pages matches the database, on the first and on the second view.
 
@@ -167,24 +167,27 @@ What happens to your scheme if Redis evicts a key in the middle?
 | start | 16.8 ms | 88.3 ms | 260 |
 | solution | 1.6 ms | 3.6 ms | 4514 |
 
-`make check`: p95 and SQL are medians of three runs. "Old pages" is the number of rounds of criterion 5 that left an old page behind, the lowest and the highest of all runs. Each cell stands for 20 rounds. "Popular" is the popular product, "new" are the products that nobody had opened before.
+`make check`: p95 and SQL are medians of all runs. "Old pages" is the number of rounds of criterion 5 that left an old page behind, the lowest and the highest of all runs. Each cell stands for 20 rounds. "Popular" is the popular product, "new" are the products that nobody had opened before: 10 rounds with one view and 10 with two at the same time.
 
 | Variant | Runs | p95 | SQL per view | Popular: price | Popular: order | New: price | New: order | Fails |
 |---|---|---|---|---|---|---|---|---|
-| no cache | 3 | 82.8 ms | 2.01 | 0 | 0 | 0 | 0 | 1, 2 |
-| only "Bought together" is cached | 3 | 14.4 ms | 1.01 | 0 | 0 | 0 | 0 | 2 |
-| page with a TTL, nothing removes it | 11 | 3.8 ms | 0.01 | 20 | 20 | 16-19 | 17-20 | 3, 4, 5 |
-| removed on `PATCH` only | 6 | 3.2 ms | 0.04 | 15-17 | 20 | 17-20 | 18-20 | 4, 5 |
-| removed by both writers, before the commit | 10 | 3.1 ms | 0.05 | 18-20 | 11-16 | 19-20 | 18-20 | 5 |
-| removed by both writers, after the commit | 11 | 3.1 ms | 0.05 | 12-19 | 5-10 | 16-20 | 5-11 | 5 |
-| the same, and once more 20 to 500 ms after the answer | 10 | 4.4 ms | 0.07 | 14-19 | 4-9 | 15-20 | 6-11 | 5 |
-| both writers change the page inside the cache | 28 | 3.8 ms | 0.02 | 0 | 0 | 12-20 | 5-13 | 5 |
-| the whole cache is emptied on every change | 4 | 3.6 ms | 1.37 | 0 | 0 | 0 | 0 | 2 |
-| solution | 27 | 4.2 ms | 0.05 | 0 | 0 | 0 | 0 | none |
+| no cache | 1 | 83.2 ms | 2.01 | 0 | 0 | 0 | 0 | 1, 2 |
+| only "Bought together" is cached | 1 | 13.4 ms | 1.01 | 0 | 0 | 0 | 0 | 2 |
+| page with a TTL, nothing removes it | 3 | 4.2 ms | 0.01 | 20 | 20 | 18 | 20 | 3, 4, 5 |
+| removed on `PATCH` only | 3 | 4.7 ms | 0.04 | 16-18 | 20 | 12-13 | 19-20 | 4, 5 |
+| removed by both writers, before the commit | 3 | 4.0 ms | 0.04 | 17-19 | 11-14 | 18 | 18-20 | 5 |
+| removed by both writers, after the commit | 3 | 4.7 ms | 0.04 | 16-19 | 5-10 | 10-15 | 7-9 | 5 |
+| the same, and once more 20 to 500 ms after the answer | 5 | 4.5 ms | 0.06 | 12-18 | 3-7 | 10-19 | 4-11 | 5 |
+| both writers change the page inside the cache | 10 | 4.0 ms | 0.02 | 0 | 0 | 7-16 | 5-10 | 5 |
+| the same, and a page is cached only from its second view | 10 | 4.0 ms | 0.02 | 0 | 0 | 3-6 | 1-6 | 5 |
+| the whole cache is emptied on every change | 1 | 4.9 ms | 1.36 | 0 | 0 | 0 | 0 | 2 |
+| solution | 10 | 3.8 ms | 0.05 | 0 | 0 | 0 | 0 | none |
 
 Every variant failed the same criteria in all its runs. Changing the page inside the cache looks right as long as the page is there. A view that is loading the page for the first time still stores the old one.
 
-**What the check does not test:** two changes of one product at the same moment. If the writer loads the new page and puts it into the cache instead of removing the old one, two writers can store their pages in the wrong order. This happens too rarely for a check with a reliable result: the check failed this variant in one of six runs, so a green check does not prove that it is right.
+**What the check does not test:** the check tries 20 changes of each kind on one popular product, and 20 of each kind on products that nobody has opened. A green result means that these changes did not leave an old page behind. It does not mean that the design has no race. Rules that treat some products differently, or races that show only after pages have expired, can stay unnoticed. So do not stop at the green check: explain step by step why your cache can never store an old page.
+
+Two changes of one product at the same moment are not tested either. If the writer loads the new page and puts it into the cache instead of removing the old one, two writers can store their pages in the wrong order. This variant failed the check in only 3 of 13 runs.
 
 **Another index does not help.** With an index on `order_items (order_id, product_id)`, so that the query does not read the table at all, `make load VUS=10 DURATION=15s` gave 289 and 308 pages per second instead of 262 and 264.
 

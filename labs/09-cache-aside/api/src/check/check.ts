@@ -1,4 +1,4 @@
-import { setTimeout as sleep } from 'node:timers/promises';
+import { setImmediate, setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import type { DataSource } from 'typeorm';
 import { percentile, runLoad } from './lib/load-test.js';
@@ -336,21 +336,39 @@ async function raceOnPopular(shop: Shop, product: PageState, change: Change): Pr
 }
 
 /**
- * One view and one change of a product that nobody has opened, a new product in every round. Its
- * page is not cached, whatever the application does with cached pages when something changes. An
- * order takes longer than a view, a price change does not. So the two start at times that should
- * let the change end during the view, from 30% of its usual duration in the first round to 100%.
+ * A new product in every round, one that nobody has opened. Its page is not cached, whatever the
+ * application does with cached pages when something changes. Half of the rounds have one view, the
+ * other half two at once, because an application may cache a page only from its second view.
  */
 async function raceOnUnopened(shop: Shop, products: PageState[], change: Change): Promise<number> {
+  const half = products.length / 2;
+  const oneView = await raceOnFirstViews(shop, products.slice(0, half), change, 1);
+  const twoViews = await raceOnFirstViews(shop, products.slice(half), change, 2);
+  return oneView + twoViews;
+}
+
+/**
+ * An old page is most likely when the change ends just before the views do. An order takes longer
+ * than a view, a price change does not. So the views and the change start at times that should let
+ * the change end after 70% to 110% of the usual duration of the views.
+ */
+async function raceOnFirstViews(
+  shop: Shop,
+  products: PageState[],
+  change: Change,
+  viewsAtOnce: number,
+): Promise<number> {
   let old = 0;
   const views: number[] = [];
   const changes: number[] = [];
+  const viewAll = (id: number) =>
+    Promise.all(Array.from({ length: viewsAtOnce }, () => shop.page(id)));
   for (const [round, product] of products.entries()) {
-    const endOfChange = 0.3 + (round % 8) / 10;
+    const endOfChange = 0.7 + (round % 5) / 10;
     const viewLater = medianOf(changes) - medianOf(views) * endOfChange;
     const [viewed, changed] = await Promise.all([
-      sleep(Math.max(0, viewLater)).then(() => measure(() => shop.page(product.id))),
-      sleep(Math.max(0, -viewLater)).then(() => measure(() => change(product))),
+      waitFor(viewLater).then(() => measure(() => viewAll(product.id))),
+      waitFor(-viewLater).then(() => measure(() => change(product))),
     ]);
     views.push(viewed);
     changes.push(changed);
@@ -372,6 +390,12 @@ async function leftOldPage(shop: Shop, id: number): Promise<boolean> {
   const oldAtOnce = await isOld();
   await sleep(RACE.settleMs);
   return oldAtOnce || (await isOld());
+}
+
+/** Waits for parts of a millisecond, which setTimeout() cannot do. */
+async function waitFor(ms: number): Promise<void> {
+  const end = performance.now() + ms;
+  while (performance.now() < end) await setImmediate();
 }
 
 const medianOf = (values: number[]): number => (values.length > 0 ? percentile(values, 0.5) : 0);
