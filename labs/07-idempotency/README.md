@@ -54,9 +54,9 @@ If you add a table, let it reference `users`. Otherwise `make reset` creates the
 8. repeats for the last item in stock return the order and never `OUT_OF_STOCK`, one by one and at once;
 9. a slow first attempt and its repeats create one order. The check makes the attempt wait 14 seconds, and meanwhile the client repeats against the other copy;
 10. a repeat long after the purchase returns the first order. The check repeats a purchase from its beginning, at least 12.5 seconds after the first answer;
-11. the database cancels a statement of the first attempt before the order is saved, as after a timeout, and the API lives on: the client gets a 5xx, and a repeat creates the order at the latest 10 seconds later;
+11. the database cancels a statement of the first attempt before the order is saved, as after a timeout, and the API lives on: the client may get a 5xx or 409 "still in progress", and a repeat creates the order at the latest 10 seconds later;
 12. the API process dies before the order is saved: a repeat to another copy creates the order at the latest 10 seconds later;
-13. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order, complete.
+13. the API process dies right after the order is saved, before it can do anything else: a repeat to another copy returns that order: the same id, products and quantities.
 
 For the last two the check starts an API process of its own and kills it. The check cannot wait for 24 hours, so it does not test how long you keep the keys.
 
